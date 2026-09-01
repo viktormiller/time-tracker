@@ -2,16 +2,10 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { X, Loader2, Camera, Trash2, Image as ImageIcon } from 'lucide-react';
 import { useToast } from '../../hooks/useToast';
+import { parseLocalizedNumber } from '../../lib/localized-number';
 
 function formatDE(value: number): string {
   return value.toLocaleString('de-DE');
-}
-
-function parseDE(text: string): number {
-  // Remove dots (thousands separators), replace comma with dot (decimal separator)
-  const cleaned = text.replace(/\./g, '').replace(',', '.');
-  const num = Number(cleaned);
-  return isNaN(num) ? 0 : num;
 }
 
 interface Meter {
@@ -89,8 +83,8 @@ export function ReadingForm({ reading, meters, selectedMeterId, onClose, onSave 
     return before.length > 0 ? before[before.length - 1] : null;
   }, [meterReadings, formData.readingDate, reading?.id]);
 
-  const currentValue = valueFocused ? parseDE(valueDisplay) : formData.value;
-  const liveConsumption = previousReading && currentValue > 0
+  const currentValue = valueFocused ? parseLocalizedNumber(valueDisplay) : formData.value;
+  const liveConsumption = previousReading && currentValue !== null && currentValue > 0
     ? Math.round((currentValue - previousReading.value) * 100) / 100
     : null;
 
@@ -143,12 +137,14 @@ export function ReadingForm({ reading, meters, selectedMeterId, onClose, onSave 
     e.preventDefault();
     setValidationError(null);
 
+    const parsedValue = parseLocalizedNumber(valueDisplay);
+
     if (!formData.meterId) {
       toast.error('Bitte wählen Sie einen Zähler aus');
       return;
     }
 
-    if (formData.value < 0) {
+    if (parsedValue === null || parsedValue < 0) {
       toast.error('Bitte geben Sie einen gültigen Zählerstand ein');
       return;
     }
@@ -158,7 +154,7 @@ export function ReadingForm({ reading, meters, selectedMeterId, onClose, onSave 
       const payload = {
         meterId: formData.meterId,
         readingDate: formData.readingDate,
-        value: Number(formData.value),
+        value: parsedValue,
         notes: formData.notes.trim() || null,
       };
 
@@ -276,7 +272,12 @@ export function ReadingForm({ reading, meters, selectedMeterId, onClose, onSave 
                 setValueDisplay(formData.value === 0 && isNew ? '' : String(formData.value));
               }}
               onBlur={() => {
-                const parsed = parseDE(valueDisplay);
+                const parsed = parseLocalizedNumber(valueDisplay);
+                if (parsed === null) {
+                  setValidationError('Bitte geben Sie einen gültigen Zählerstand ein');
+                  setValueFocused(false);
+                  return;
+                }
                 setFormData({ ...formData, value: parsed });
                 setValueDisplay(formatDE(parsed));
                 setValueFocused(false);
