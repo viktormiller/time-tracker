@@ -29,6 +29,11 @@ export const providerCredentialRoutes: FastifyPluginAsync<{ prisma: PrismaClient
     } catch (err) {
       if (err instanceof ProviderRequestError) {
         const denied = err.status === 401 || err.status === 403;
+        if (denied && provider === 'TEMPO') {
+          return reply.code(422).send({
+            error: 'Tempo hat den Zugriff abgelehnt. Prüfe, ob der Token gültig ist und mindestens „Worklogs → View“ erlaubt.'
+          });
+        }
         return reply.code(denied ? 422 : 502).send({
           error: denied ? 'Anbieter hat den Token abgelehnt. Bitte Token und Berechtigungen prüfen.'
             : 'Anbieterprüfung fehlgeschlagen. Bitte später erneut versuchen.'

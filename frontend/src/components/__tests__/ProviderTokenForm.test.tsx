@@ -13,6 +13,7 @@ it('submits a masked token for one provider, clears it and refreshes the status'
     const input = screen.getByLabelText('Tempo');
     const submit = screen.getByRole('button', { name: 'Tempo-Token speichern' });
     expect(input).toHaveAttribute('type', 'password');
+    expect(input).toHaveAccessibleDescription('Für den Tempo-Sync reicht die Berechtigung „Worklogs → View“ aus.');
     expect(submit).toBeDisabled();
     await user.type(input, 'synthetic-token');
     await user.click(submit);

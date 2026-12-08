@@ -122,7 +122,14 @@ describe('provider credentials', () => {
       http.mockRejectedValue({ isAxiosError: true, response: { status: 401, data: 'rejected-secret' } });
       const rejected = await request(admin, 'rejected-secret');
       expect(rejected.statusCode).toBe(422);
+      expect(rejected.json().error).toContain('Worklogs → View');
       expect(rejected.body).not.toContain('rejected-secret');
+      http.mockRejectedValue({ isAxiosError: true, response: { status: 403 } });
+      const forbidden = await request(admin);
+      expect(forbidden.statusCode).toBe(422);
+      expect(forbidden.json().error).toContain('Worklogs → View');
+      const toggl = await request(admin, 'test-token', 'toggl');
+      expect(toggl.json().error).not.toContain('Worklogs');
       expect((await getCredential(prisma, 'TEMPO'))?.token).toBe('synthetic-token');
     } finally {
       await app.close();
