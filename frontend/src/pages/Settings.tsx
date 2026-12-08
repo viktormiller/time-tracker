@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { ArrowLeft, Menu, CheckCircle, XCircle, Database, Clock, Loader2, Save } from 'lucide-react';
+import { ProviderTokenForm } from '../components/ProviderTokenForm';
 import { format } from 'date-fns';
 import { getHourLimits, setHourLimits } from '../lib/hour-limits';
 
@@ -142,6 +143,19 @@ export function Settings({ onBack, toggleSidebar, onLimitsChanged }: SettingsPro
           </div>
         </div>
 
+        <section className="bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700">
+          <h2 className="text-lg font-semibold mb-2">API-Tokens</h2>
+          <p className="text-sm text-gray-600 dark:text-gray-300 mb-4">
+            Erstelle den neuen Token beim Anbieter und füge ihn hier ein. Nach erfolgreicher Prüfung gilt er ab dem nächsten Abruf.
+            Der separate Jira-Token ergänzt Ticketnamen beim Tempo-Sync.
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {['Tempo', 'Toggl', 'Clockify', 'Jira'].map(provider => (
+              <ProviderTokenForm key={provider} provider={provider} onSaved={fetchProviderStatus} />
+            ))}
+          </div>
+        </section>
+
         {/* Provider Status Section */}
         <div className="bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700">
           <div className="flex justify-between items-center mb-6">
@@ -215,7 +229,7 @@ export function Settings({ onBack, toggleSidebar, onLimitsChanged }: SettingsPro
                       {!provider.configured && provider.name !== 'MANUAL' && (
                         <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
                           <p className="text-xs text-gray-500 dark:text-gray-400">
-                            Configure API token in .env file
+                            Verbindung fehlgeschlagen. Bitte API-Token und Berechtigungen prüfen.
                           </p>
                         </div>
                       )}

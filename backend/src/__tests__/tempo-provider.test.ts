@@ -5,7 +5,7 @@ import { JiraIssueInfo } from '../services/jira.service';
 
 vi.mock('axios');
 
-const makeProvider = () => new TempoProvider({} as any);
+const makeProvider = () => new TempoProvider({} as any, { token: 'test-token', revision: 'test' });
 
 const baseWorklog = {
   tempoWorklogId: 12345,
@@ -90,7 +90,6 @@ describe('TempoProvider.transformEntry', () => {
 describe('TempoProvider.fetchFromAPI', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.TEMPO_API_TOKEN = 'test-token';
   });
 
   it('follows metadata.next across pages and merges all results', async () => {

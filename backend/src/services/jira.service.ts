@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { providerGet, ProviderRequestError } from '../providers/provider-http';
 import { PrismaClient } from '@prisma/client';
 import { loadSecret } from '../utils/secrets';
 
@@ -21,16 +21,16 @@ const BATCH_SIZE = 5;
  * Configuration (all three required for API lookups, cache works without):
  *   JIRA_BASE_URL   e.g. https://schubwerk.atlassian.net
  *   jira_email      Docker secret or JIRA_EMAIL env var (Atlassian account email)
- *   jira_api_token  Docker secret or JIRA_API_TOKEN env var
+ *   Jira API token from the encrypted credential store
  */
 export class JiraIssueResolver {
-  constructor(private prisma: PrismaClient) {}
+  constructor(private prisma: PrismaClient, private token?: string) {}
 
   isConfigured(): boolean {
     return !!(
-      process.env.JIRA_BASE_URL &&
+      process.env.JIRA_BASE_URL?.startsWith('https://') &&
       loadSecret('jira_email', { required: false }) &&
-      loadSecret('jira_api_token', { required: false })
+      this.token
     );
   }
 
@@ -89,10 +89,10 @@ export class JiraIssueResolver {
   private async fetchIssue(issueId: string): Promise<JiraIssueInfo | null> {
     const baseUrl = (process.env.JIRA_BASE_URL as string).replace(/\/+$/, '');
     const email = loadSecret('jira_email', { required: false }) as string;
-    const token = loadSecret('jira_api_token', { required: false }) as string;
+    const token = this.token as string;
 
     try {
-      const response = await axios.get(`${baseUrl}/rest/api/3/issue/${issueId}`, {
+      const response = await providerGet(`${baseUrl}/rest/api/3/issue/${issueId}`, {
         params: { fields: 'summary,project' },
         auth: { username: email, password: token },
       });
@@ -102,7 +102,7 @@ export class JiraIssueResolver {
         projectName: response.data.fields?.project?.name ?? null,
       };
     } catch (error) {
-      if (axios.isAxiosError(error) && error.response?.status === 404) return null;
+      if (error instanceof ProviderRequestError && error.status === 404) return null;
       throw error;
     }
   }

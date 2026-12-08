@@ -112,7 +112,7 @@ const summaryRoutes = async (fastify) => {
     fastify.post('/sync', async (request, reply) => {
         const force = request.query.force === 'true';
         // Get all providers
-        const providers = provider_factory_1.ProviderFactory.getAllProviders(prisma);
+        const providers = await provider_factory_1.ProviderFactory.getAllProviders(prisma);
         // Sync from each provider
         const results = await Promise.allSettled(providers.map(async (provider) => {
             const name = provider.getName();

@@ -1,45 +1,25 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ProviderFactory = void 0;
+const provider_credentials_1 = require("../services/provider-credentials");
 const toggl_provider_1 = require("./toggl.provider");
 const tempo_provider_1 = require("./tempo.provider");
 const clockify_provider_1 = require("./clockify.provider");
 class ProviderFactory {
-    static getProvider(source, prisma) {
-        const key = source.toUpperCase();
-        // Return cached provider if exists
-        if (this.providers.has(key)) {
-            return this.providers.get(key);
-        }
-        // Create new provider instance
-        let provider;
-        switch (key) {
+    // Each operation uses one credential revision, including its account-specific caches.
+    static async getProvider(source, prisma) {
+        const credential = await (0, provider_credentials_1.getCredential)(prisma, source);
+        switch (source) {
             case 'TOGGL':
-                provider = new toggl_provider_1.TogglProvider(prisma);
-                break;
+                return new toggl_provider_1.TogglProvider(prisma, credential);
             case 'TEMPO':
-                provider = new tempo_provider_1.TempoProvider(prisma);
-                break;
+                return new tempo_provider_1.TempoProvider(prisma, credential, await (0, provider_credentials_1.getCredential)(prisma, 'JIRA'));
             case 'CLOCKIFY':
-                provider = new clockify_provider_1.ClockifyProvider(prisma);
-                break;
-            default:
-                throw new Error(`Unknown provider: ${source}`);
+                return new clockify_provider_1.ClockifyProvider(prisma, credential);
         }
-        // Cache the provider
-        this.providers.set(key, provider);
-        return provider;
     }
     static getAllProviders(prisma) {
-        return [
-            this.getProvider('TOGGL', prisma),
-            this.getProvider('TEMPO', prisma),
-            this.getProvider('CLOCKIFY', prisma)
-        ];
-    }
-    static clearCache() {
-        this.providers.clear();
+        return Promise.all(['TOGGL', 'TEMPO', 'CLOCKIFY'].map(source => this.getProvider(source, prisma)));
     }
 }
 exports.ProviderFactory = ProviderFactory;
-ProviderFactory.providers = new Map();

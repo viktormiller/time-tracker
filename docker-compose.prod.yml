@@ -11,15 +11,13 @@ services:
     environment:
       NODE_ENV: production
       DATABASE_URL: postgresql://timetracker:DOCKER-SECRET@db:5432/timetracker
-    secrets:
-      - jwt_secret
-      - session_secret
-      - admin_password_hash
-      - db_password
-      - toggl_api_token
-      - tempo_api_token
-      - clockify_api_token
-      - jira_api_token
+      # Fail closed if a production authentication secret is missing.
+      JWT_SECRET: ""
+      SESSION_SECRET: ""
+      ADMIN_PASSWORD_HASH: ""
+    volumes:
+      # Optional legacy provider files are imported on upgrade.
+      - ./docker/secrets:/run/secrets:ro
     # Override to read db_password from secret at runtime
     command: >
       sh -c "
@@ -32,19 +30,5 @@ services:
   # frontend uses port 8080 from base config (nginx reverse proxy handles 80/443)
 
 secrets:
-  jwt_secret:
-    file: ./docker/secrets/jwt_secret
-  session_secret:
-    file: ./docker/secrets/session_secret
-  admin_password_hash:
-    file: ./docker/secrets/admin_password_hash
   db_password:
     file: ./docker/secrets/db_password
-  toggl_api_token:
-    file: ./docker/secrets/toggl_api_token
-  tempo_api_token:
-    file: ./docker/secrets/tempo_api_token
-  clockify_api_token:
-    file: ./docker/secrets/clockify_api_token
-  jira_api_token:
-    file: ./docker/secrets/jira_api_token

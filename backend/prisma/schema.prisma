@@ -114,3 +114,8 @@ model MeterReading {
   @@unique([meterId, readingDate])
   @@index([meterId, readingDate])
 }
+
+model ProviderCredential {
+  provider String @id
+  sealed   Bytes
+}

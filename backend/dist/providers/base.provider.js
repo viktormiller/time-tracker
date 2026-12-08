@@ -6,12 +6,31 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.BaseTimeProvider = void 0;
 const promises_1 = __importDefault(require("fs/promises"));
 const path_1 = __importDefault(require("path"));
+const node_crypto_1 = require("node:crypto");
+const provider_http_1 = require("./provider-http");
 const CACHE_DURATION_MS = 10 * 60 * 1000; // 10 minutes
 class BaseTimeProvider {
-    constructor(prisma, providerName, cacheFileName) {
+    constructor(prisma, providerName, cacheFileName, credential) {
         this.prisma = prisma;
         this.providerName = providerName;
+        this.credential = credential;
         this.cacheFile = path_1.default.join(__dirname, '../../', cacheFileName);
+    }
+    async validate() {
+        if (!this.credential)
+            return false;
+        try {
+            await (0, provider_http_1.checkToken)(this.providerName, this.credential.token);
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
+    requireToken() {
+        if (!this.credential)
+            throw new Error(`Bitte den API-Token für ${this.providerName} in den Einstellungen hinterlegen.`);
+        return this.credential.token;
     }
     getName() {
         return this.providerName;
@@ -29,9 +48,9 @@ class BaseTimeProvider {
         const stats = await promises_1.default.stat(this.cacheFile);
         const age = Date.now() - stats.mtimeMs;
         if (age < CACHE_DURATION_MS) {
-            console.log(`[${this.providerName}] Using cached data`);
             const fileContent = await promises_1.default.readFile(this.cacheFile, 'utf-8');
-            return JSON.parse(fileContent);
+            const cached = JSON.parse(fileContent);
+            return this.credential && cached.revision === this.credential.revision ? cached.entries : null;
         }
         return null;
     }
@@ -40,7 +59,14 @@ class BaseTimeProvider {
      */
     async writeCache(data) {
         console.log(`[${this.providerName}] Writing ${data.length} entries to cache: ${this.cacheFile}`);
-        await promises_1.default.writeFile(this.cacheFile, JSON.stringify(data, null, 2));
+        const temp = this.cacheFile + '.' + (0, node_crypto_1.randomUUID)();
+        try {
+            await promises_1.default.writeFile(temp, JSON.stringify({ revision: this.credential?.revision, entries: data }), { mode: 0o600 });
+            await promises_1.default.rename(temp, this.cacheFile);
+        }
+        finally {
+            await promises_1.default.rm(temp, { force: true });
+        }
     }
     /**
      * Shared upsert logic for time entries
