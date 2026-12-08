@@ -127,7 +127,7 @@ const summaryRoutes: FastifyPluginAsync = async (fastify) => {
     const force = request.query.force === 'true';
 
     // Get all providers
-    const providers = ProviderFactory.getAllProviders(prisma);
+    const providers = await ProviderFactory.getAllProviders(prisma);
 
     // Sync from each provider
     const results = await Promise.allSettled(

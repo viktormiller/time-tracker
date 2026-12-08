@@ -1,8 +1,8 @@
-import axios from 'axios';
+import { providerGet } from './provider-http';
 import { PrismaClient } from '@prisma/client';
 import { BaseTimeProvider } from './base.provider';
 import { SyncOptions, SyncResult, RawTimeEntry } from './provider.interface';
-import { loadSecret } from '../utils/secrets';
+import type { ProviderCredential } from '../services/provider-credentials';
 import { JiraIssueResolver, JiraIssueInfo } from '../services/jira.service';
 
 export class TempoProvider extends BaseTimeProvider {
@@ -11,9 +11,9 @@ export class TempoProvider extends BaseTimeProvider {
   private resolvedIssues = new Map<string, JiraIssueInfo>();
   private jiraResolver: JiraIssueResolver;
 
-  constructor(prisma: PrismaClient) {
-    super(prisma, 'TEMPO', 'tempo_cache.json');
-    this.jiraResolver = new JiraIssueResolver(prisma);
+  constructor(prisma: PrismaClient, credential?: ProviderCredential, jiraCredential?: ProviderCredential) {
+    super(prisma, 'TEMPO', 'tempo_cache.json', credential);
+    this.jiraResolver = new JiraIssueResolver(prisma, jiraCredential?.token);
   }
 
   async sync(options: SyncOptions = {}): Promise<SyncResult> {
@@ -68,7 +68,7 @@ export class TempoProvider extends BaseTimeProvider {
 
     let message = usedCache ? 'Geladen aus Cache' : 'Frisch von Tempo API geladen';
     if (this.issueKeysFallback > 0 && !this.jiraResolver.isConfigured()) {
-      message += ` – ${this.issueKeysFallback} Issue-Keys nicht auflösbar (JIRA_EMAIL/JIRA_API_TOKEN konfigurieren)`;
+      message += ` – ${this.issueKeysFallback} Issue-Keys nicht auflösbar (Jira-Zugang in den Einstellungen prüfen)`;
     } else if (backfilled > 0) {
       message += ` – ${backfilled} ältere Einträge mit Issue-Keys aktualisiert`;
     }
@@ -85,40 +85,31 @@ export class TempoProvider extends BaseTimeProvider {
   }
 
   async fetchFromAPI(startDate: string, endDate: string): Promise<any[]> {
-    const token = loadSecret('tempo_api_token', { required: false });
-    if (!token) throw new Error('TEMPO_API_TOKEN not configured (check environment or Docker secrets)');
-
+    const token = this.requireToken();
     const headers = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json'
     };
 
-    try {
-      // Tempo API v4 — follow metadata.next until all pages are fetched
-      const results: any[] = [];
-      let url: string | null = 'https://api.tempo.io/4/worklogs';
-      let params: Record<string, string | number> | undefined = {
-        from: startDate,
-        to: endDate,
-        limit: 1000
-      };
+    // Tempo API v4 — follow metadata.next until all pages are fetched
+    const results: any[] = [];
+    let url: string | null = 'https://api.tempo.io/4/worklogs';
+    let params: Record<string, string | number> | undefined = {
+      from: startDate,
+      to: endDate,
+      limit: 1000
+    };
 
-      while (url) {
-        const response: { data: { results?: any[]; metadata?: { next?: string } } } =
-          await axios.get(url, { params, headers });
-        results.push(...(response.data.results ?? []));
-        url = response.data.metadata?.next ?? null;
-        params = undefined; // the next-URL already carries all query params
-      }
-
-      return results;
-    } catch (error) {
-      if (axios.isAxiosError(error)) {
-        console.error('[Tempo API Error]', error.response?.data || error.message);
-        throw new Error(`Tempo API Fehler: ${error.response?.status} - ${JSON.stringify(error.response?.data)}`);
-      }
-      throw error;
+    while (url) {
+      if (new URL(url).origin !== 'https://api.tempo.io') throw new Error('Ungültige Tempo-Paginierung.');
+      const response: { data: { results?: any[]; metadata?: { next?: string } } } =
+        await providerGet(url, { params, headers });
+      results.push(...(response.data.results ?? []));
+      url = response.data.metadata?.next ?? null;
+      params = undefined; // the next-URL already carries all query params
     }
+
+    return results;
   }
 
   transformEntry(rawEntry: any): RawTimeEntry {
@@ -202,22 +193,5 @@ export class TempoProvider extends BaseTimeProvider {
       console.log(`[Tempo] Backfilled ${updated} legacy entries with resolved issue keys`);
     }
     return updated;
-  }
-
-  async validate(): Promise<boolean> {
-    const token = loadSecret('tempo_api_token', { required: false });
-    if (!token) return false;
-
-    try {
-      await axios.get('https://api.tempo.io/4/worklogs', {
-        params: { limit: 1 },
-        headers: {
-          Authorization: `Bearer ${token}`
-        }
-      });
-      return true;
-    } catch {
-      return false;
-    }
   }
 }

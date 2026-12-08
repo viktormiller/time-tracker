@@ -11,6 +11,8 @@ import { ImportAdapter } from './adapters/import-adapter.interface';
 import authPlugin from './plugins/auth';
 import sessionPlugin from './plugins/session';
 import securityPlugin from './plugins/security';
+import { providerCredentialRoutes } from './routes/provider-credentials.routes';
+import { importLegacyCredentials } from './services/provider-credentials';
 import authRoutes from './routes/auth.routes';
 import exportRoutes from './routes/export.routes';
 import summaryRoutes from './routes/summary.routes';
@@ -22,7 +24,10 @@ import { fromZonedTime } from 'date-fns-tz';
 const prisma = new PrismaClient();
 // trustProxy: rate limiting keys on the real client IP from X-Forwarded-For
 // (set by nginx) instead of lumping all visitors into the proxy's bucket
-const app = Fastify({ logger: true, trustProxy: true });
+const app = Fastify({
+  logger: { redact: ['req.body.token', 'req.headers.authorization', 'req.headers.cookie'] },
+  trustProxy: true
+});
 
 // Register plugins
 app.register(cors, {
@@ -56,6 +61,8 @@ app.register(async (protectedRoutes) => {
   // Apply authentication to ALL routes in this plugin
   protectedRoutes.addHook('onRequest', app.authenticate);
 
+  protectedRoutes.register(providerCredentialRoutes, { prisma });
+
   // Register export routes
   protectedRoutes.register(exportRoutes);
 
@@ -78,7 +85,7 @@ app.register(async (protectedRoutes) => {
 
   // Get provider status
   protectedRoutes.get('/providers/status', async (request, reply) => {
-    const providers = ProviderFactory.getAllProviders(prisma);
+    const providers = await ProviderFactory.getAllProviders(prisma);
 
     const statuses = await Promise.all(
       providers.map(async (provider) => {
@@ -258,9 +265,7 @@ app.register(async (protectedRoutes) => {
       const force = req.query.force === 'true';
       const { startDate, endDate } = req.body || {};
 
-      console.log('[API Route] /sync/toggl called with body:', req.body);
-
-      const provider = ProviderFactory.getProvider('TOGGL', prisma);
+      const provider = await ProviderFactory.getProvider('TOGGL', prisma);
 
       try {
           const result = await provider.sync({
@@ -280,7 +285,7 @@ app.register(async (protectedRoutes) => {
       const force = req.query.force === 'true';
       const { startDate, endDate } = req.body || {};
 
-      const provider = ProviderFactory.getProvider('TEMPO', prisma);
+      const provider = await ProviderFactory.getProvider('TEMPO', prisma);
 
       try {
           const result = await provider.sync({
@@ -300,9 +305,7 @@ app.register(async (protectedRoutes) => {
       const force = req.query.force === 'true';
       const { startDate, endDate } = req.body || {};
 
-      console.log('[API Route] /sync/clockify called with body:', req.body);
-
-      const provider = ProviderFactory.getProvider('CLOCKIFY', prisma);
+      const provider = await ProviderFactory.getProvider('CLOCKIFY', prisma);
 
       try {
           const result = await provider.sync({
@@ -440,6 +443,7 @@ app.register(async (protectedRoutes) => {
 const start = async () => {
   const port = Number(process.env.PORT) || 3000;
   try {
+    await importLegacyCredentials(prisma);
     await app.listen({ port, host: '0.0.0.0' });
     console.log(`Server running at http://localhost:${port}`);
   } catch (err) {

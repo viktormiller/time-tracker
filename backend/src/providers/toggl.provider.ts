@@ -1,14 +1,14 @@
-import axios from 'axios';
+import { providerGet } from './provider-http';
 import { PrismaClient } from '@prisma/client';
 import { BaseTimeProvider } from './base.provider';
 import { SyncOptions, SyncResult, RawTimeEntry } from './provider.interface';
-import { loadSecret } from '../utils/secrets';
+import type { ProviderCredential } from '../services/provider-credentials';
 
 export class TogglProvider extends BaseTimeProvider {
   private projectCache: Map<number, string> = new Map();
 
-  constructor(prisma: PrismaClient) {
-    super(prisma, 'TOGGL', 'toggl_cache.json');
+  constructor(prisma: PrismaClient, credential?: ProviderCredential) {
+    super(prisma, 'TOGGL', 'toggl_cache.json', credential);
   }
 
   async sync(options: SyncOptions = {}): Promise<SyncResult> {
@@ -66,17 +66,13 @@ export class TogglProvider extends BaseTimeProvider {
   }
 
   async fetchProjectNames(): Promise<void> {
-    const token = loadSecret('toggl_api_token', { required: false });
-    if (!token) {
-      console.warn('[Toggl] No API token, skipping project name fetch');
-      return;
-    }
+    const token = this.requireToken();
 
     try {
       console.log('[Toggl] Fetching project names...');
 
       // First, get the user's workspace(s)
-      const meResponse = await axios.get('https://api.track.toggl.com/api/v9/me', {
+      const meResponse = await providerGet('https://api.track.toggl.com/api/v9/me', {
         headers: {
           Authorization: `Basic ${Buffer.from(`${token}:api_token`).toString('base64')}`
         }
@@ -98,7 +94,7 @@ export class TogglProvider extends BaseTimeProvider {
       console.log(`[Toggl] Fetching projects for workspace ${defaultWorkspaceId}...`);
 
       try {
-        const projectsResponse = await axios.get(
+        const projectsResponse = await providerGet(
           `https://api.track.toggl.com/api/v9/workspaces/${defaultWorkspaceId}/projects`,
           {
             headers: {
@@ -114,61 +110,32 @@ export class TogglProvider extends BaseTimeProvider {
           console.log(`[Toggl] Caching project: ${project.id} -> ${project.name}`);
           this.projectCache.set(project.id, project.name);
         });
-      } catch (error) {
-        if (axios.isAxiosError(error)) {
-          console.error(`[Toggl] Error fetching projects for workspace ${defaultWorkspaceId}:`, {
-            status: error.response?.status,
-            statusText: error.response?.statusText,
-            data: error.response?.data
-          });
-        } else {
-          console.error(`[Toggl] Error fetching projects for workspace ${defaultWorkspaceId}:`, error);
-        }
+      } catch {
+        console.warn('[Toggl] Projektliste konnte nicht geladen werden.');
       }
 
       console.log(`[Toggl] Loaded ${this.projectCache.size} project names total`);
-    } catch (error) {
-      if (axios.isAxiosError(error)) {
-        console.error('[Toggl] Error fetching user data:', {
-          status: error.response?.status,
-          statusText: error.response?.statusText,
-          data: error.response?.data
-        });
-      } else {
-        console.error('[Toggl] Error fetching project names:', error);
-      }
+    } catch {
+      console.warn('[Toggl] Workspace konnte nicht geladen werden.');
     }
   }
 
   async fetchFromAPI(startDate: string, endDate: string): Promise<any[]> {
-    const token = loadSecret('toggl_api_token', { required: false });
-    if (!token) throw new Error('TOGGL_API_TOKEN not configured (check environment or Docker secrets)');
+    const token = this.requireToken();
 
     const params = {
       start_date: startDate,
       end_date: endDate
     };
 
-    try {
-      const response = await axios.get('https://api.track.toggl.com/api/v9/me/time_entries', {
-        params,
-        headers: {
-          Authorization: `Basic ${Buffer.from(`${token}:api_token`).toString('base64')}`,
-          'Content-Type': 'application/json'
-        }
-      });
-      return response.data;
-    } catch (error) {
-      if (axios.isAxiosError(error)) {
-        const errorMsg = error.response?.data ? JSON.stringify(error.response.data) : error.message;
-        console.error('[Toggl API Error]', errorMsg);
-
-        if (error.response?.status === 400) {
-          throw new Error(`Toggl API Fehler (400): ${error.response.data || 'Ungültige Anfrage (Zeitraum zu groß?)'}`);
-        }
+    const response = await providerGet('https://api.track.toggl.com/api/v9/me/time_entries', {
+      params,
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${token}:api_token`).toString('base64')}`,
+        'Content-Type': 'application/json'
       }
-      throw error;
-    }
+    });
+    return response.data;
   }
 
   transformEntry(rawEntry: any): RawTimeEntry {
@@ -187,21 +154,5 @@ export class TogglProvider extends BaseTimeProvider {
       project: projectName,
       description: rawEntry.description
     };
-  }
-
-  async validate(): Promise<boolean> {
-    const token = loadSecret('toggl_api_token', { required: false });
-    if (!token) return false;
-
-    try {
-      await axios.get('https://api.track.toggl.com/api/v9/me', {
-        headers: {
-          Authorization: `Basic ${Buffer.from(`${token}:api_token`).toString('base64')}`
-        }
-      });
-      return true;
-    } catch {
-      return false;
-    }
   }
 }

@@ -15,6 +15,8 @@ const clockify_csv_adapter_1 = require("./adapters/clockify-csv.adapter");
 const auth_1 = __importDefault(require("./plugins/auth"));
 const session_1 = __importDefault(require("./plugins/session"));
 const security_1 = __importDefault(require("./plugins/security"));
+const provider_credentials_routes_1 = require("./routes/provider-credentials.routes");
+const provider_credentials_1 = require("./services/provider-credentials");
 const auth_routes_1 = __importDefault(require("./routes/auth.routes"));
 const export_routes_1 = __importDefault(require("./routes/export.routes"));
 const summary_routes_1 = __importDefault(require("./routes/summary.routes"));
@@ -25,7 +27,10 @@ const date_fns_tz_1 = require("date-fns-tz");
 const prisma = new client_1.PrismaClient();
 // trustProxy: rate limiting keys on the real client IP from X-Forwarded-For
 // (set by nginx) instead of lumping all visitors into the proxy's bucket
-const app = (0, fastify_1.default)({ logger: true, trustProxy: true });
+const app = (0, fastify_1.default)({
+    logger: { redact: ['req.body.token', 'req.headers.authorization', 'req.headers.cookie'] },
+    trustProxy: true
+});
 // Register plugins
 app.register(cors_1.default, {
     origin: process.env.FRONTEND_URL || 'http://localhost:5173',
@@ -53,6 +58,7 @@ app.register(auth_routes_1.default);
 app.register(async (protectedRoutes) => {
     // Apply authentication to ALL routes in this plugin
     protectedRoutes.addHook('onRequest', app.authenticate);
+    protectedRoutes.register(provider_credentials_routes_1.providerCredentialRoutes, { prisma });
     // Register export routes
     protectedRoutes.register(export_routes_1.default);
     // Register summary routes
@@ -70,7 +76,7 @@ app.register(async (protectedRoutes) => {
     });
     // Get provider status
     protectedRoutes.get('/providers/status', async (request, reply) => {
-        const providers = provider_factory_1.ProviderFactory.getAllProviders(prisma);
+        const providers = await provider_factory_1.ProviderFactory.getAllProviders(prisma);
         const statuses = await Promise.all(providers.map(async (provider) => {
             const name = provider.getName();
             // Validate provider configuration
@@ -226,8 +232,7 @@ app.register(async (protectedRoutes) => {
     protectedRoutes.post('/sync/toggl', async (req, reply) => {
         const force = req.query.force === 'true';
         const { startDate, endDate } = req.body || {};
-        console.log('[API Route] /sync/toggl called with body:', req.body);
-        const provider = provider_factory_1.ProviderFactory.getProvider('TOGGL', prisma);
+        const provider = await provider_factory_1.ProviderFactory.getProvider('TOGGL', prisma);
         try {
             const result = await provider.sync({
                 forceRefresh: force,
@@ -245,7 +250,7 @@ app.register(async (protectedRoutes) => {
     protectedRoutes.post('/sync/tempo', async (req, reply) => {
         const force = req.query.force === 'true';
         const { startDate, endDate } = req.body || {};
-        const provider = provider_factory_1.ProviderFactory.getProvider('TEMPO', prisma);
+        const provider = await provider_factory_1.ProviderFactory.getProvider('TEMPO', prisma);
         try {
             const result = await provider.sync({
                 forceRefresh: force,
@@ -263,8 +268,7 @@ app.register(async (protectedRoutes) => {
     protectedRoutes.post('/sync/clockify', async (req, reply) => {
         const force = req.query.force === 'true';
         const { startDate, endDate } = req.body || {};
-        console.log('[API Route] /sync/clockify called with body:', req.body);
-        const provider = provider_factory_1.ProviderFactory.getProvider('CLOCKIFY', prisma);
+        const provider = await provider_factory_1.ProviderFactory.getProvider('CLOCKIFY', prisma);
         try {
             const result = await provider.sync({
                 forceRefresh: force,
@@ -391,6 +395,7 @@ app.register(async (protectedRoutes) => {
 const start = async () => {
     const port = Number(process.env.PORT) || 3000;
     try {
+        await (0, provider_credentials_1.importLegacyCredentials)(prisma);
         await app.listen({ port, host: '0.0.0.0' });
         console.log(`Server running at http://localhost:${port}`);
     }

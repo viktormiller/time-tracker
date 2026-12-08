@@ -13,7 +13,7 @@ export interface LoadSecretOptions {
  * Attempts to read from /run/secrets/<name> first (production),
  * then falls back to environment variable (development).
  *
- * @param name Secret name (e.g., 'jwt_secret', 'toggl_api_token')
+ * @param name Secret name (e.g., 'jwt_secret', 'jira_email')
  * @param options Configuration options
  * @returns Secret value or undefined if optional and not found
  * @throws Error if required secret is missing or validation fails
@@ -23,8 +23,8 @@ export interface LoadSecretOptions {
  * const jwtSecret = loadSecret('jwt_secret', { minLength: 32 });
  *
  * @example
- * // Optional API token (may not be configured)
- * const togglToken = loadSecret('toggl_api_token', { required: false });
+ * // Optional account email for Jira issue lookups
+ * const jiraEmail = loadSecret('jira_email', { required: false });
  */
 export function loadSecret(name: string, options: LoadSecretOptions = {}): string | undefined {
   const { required = true, minLength } = options;

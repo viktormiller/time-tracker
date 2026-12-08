@@ -1,7 +1,10 @@
 import fs from 'fs/promises';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { TimeProvider, SyncOptions, SyncResult, RawTimeEntry } from './provider.interface';
+import type { CredentialProvider, ProviderCredential } from '../services/provider-credentials';
+import { checkToken } from './provider-http';
 
 const CACHE_DURATION_MS = 10 * 60 * 1000; // 10 minutes
 
@@ -10,14 +13,29 @@ export abstract class BaseTimeProvider implements TimeProvider {
 
   constructor(
     protected prisma: PrismaClient,
-    protected providerName: string,
-    cacheFileName: string
+    protected providerName: CredentialProvider,
+    cacheFileName: string,
+    protected credential?: ProviderCredential
   ) {
     this.cacheFile = path.join(__dirname, '../../', cacheFileName);
   }
 
   abstract sync(options?: SyncOptions): Promise<SyncResult>;
-  abstract validate(): Promise<boolean>;
+  async validate(): Promise<boolean> {
+    if (!this.credential) return false;
+    try {
+      await checkToken(this.providerName, this.credential.token);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  protected requireToken(): string {
+    if (!this.credential) throw new Error(`Bitte den API-Token für ${this.providerName} in den Einstellungen hinterlegen.`);
+    return this.credential.token;
+  }
+
   abstract fetchFromAPI(startDate: string, endDate: string): Promise<any[]>;
   abstract transformEntry(rawEntry: any): RawTimeEntry;
 
@@ -40,9 +58,9 @@ export abstract class BaseTimeProvider implements TimeProvider {
     const age = Date.now() - stats.mtimeMs;
 
     if (age < CACHE_DURATION_MS) {
-      console.log(`[${this.providerName}] Using cached data`);
       const fileContent = await fs.readFile(this.cacheFile, 'utf-8');
-      return JSON.parse(fileContent);
+      const cached = JSON.parse(fileContent);
+      return this.credential && cached.revision === this.credential.revision ? cached.entries : null;
     }
 
     return null;
@@ -53,7 +71,13 @@ export abstract class BaseTimeProvider implements TimeProvider {
    */
   protected async writeCache(data: any[]): Promise<void> {
     console.log(`[${this.providerName}] Writing ${data.length} entries to cache: ${this.cacheFile}`);
-    await fs.writeFile(this.cacheFile, JSON.stringify(data, null, 2));
+    const temp = this.cacheFile + '.' + randomUUID();
+    try {
+      await fs.writeFile(temp, JSON.stringify({ revision: this.credential?.revision, entries: data }), { mode: 0o600 });
+      await fs.rename(temp, this.cacheFile);
+    } finally {
+      await fs.rm(temp, { force: true });
+    }
   }
 
   /**

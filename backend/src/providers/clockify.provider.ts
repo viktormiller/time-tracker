@@ -1,8 +1,8 @@
-import axios from 'axios';
+import { providerGet } from './provider-http';
 import { PrismaClient } from '@prisma/client';
 import { BaseTimeProvider } from './base.provider';
 import { SyncOptions, SyncResult, RawTimeEntry } from './provider.interface';
-import { loadSecret } from '../utils/secrets';
+import type { ProviderCredential } from '../services/provider-credentials';
 
 const CLOCKIFY_API = 'https://api.clockify.me/api/v1';
 const PAGE_SIZE = 5000;
@@ -12,8 +12,8 @@ export class ClockifyProvider extends BaseTimeProvider {
   private workspaceId: string | null = null;
   private userId: string | null = null;
 
-  constructor(prisma: PrismaClient) {
-    super(prisma, 'CLOCKIFY', 'clockify_cache.json');
+  constructor(prisma: PrismaClient, credential?: ProviderCredential) {
+    super(prisma, 'CLOCKIFY', 'clockify_cache.json', credential);
   }
 
   async sync(options: SyncOptions = {}): Promise<SyncResult> {
@@ -66,7 +66,7 @@ export class ClockifyProvider extends BaseTimeProvider {
     const token = this.requireToken();
 
     if (!this.workspaceId || !this.userId) {
-      const me = await axios.get(`${CLOCKIFY_API}/user`, {
+      const me = await providerGet(`${CLOCKIFY_API}/user`, {
         headers: { 'X-Api-Key': token }
       });
       this.userId = me.data.id;
@@ -76,7 +76,7 @@ export class ClockifyProvider extends BaseTimeProvider {
 
     if (this.projectCache.size === 0) {
       try {
-        const projects = await axios.get(
+        const projects = await providerGet(
           `${CLOCKIFY_API}/workspaces/${this.workspaceId}/projects`,
           {
             params: { 'page-size': PAGE_SIZE, archived: false },
@@ -87,15 +87,8 @@ export class ClockifyProvider extends BaseTimeProvider {
           this.projectCache.set(p.id, p.name);
         }
         console.log(`[Clockify] Loaded ${this.projectCache.size} project names`);
-      } catch (error) {
-        if (axios.isAxiosError(error)) {
-          console.error('[Clockify] Error fetching projects:', {
-            status: error.response?.status,
-            data: error.response?.data
-          });
-        } else {
-          console.error('[Clockify] Error fetching projects:', error);
-        }
+      } catch {
+        console.warn('[Clockify] Projektliste konnte nicht geladen werden.');
       }
     }
   }
@@ -113,28 +106,17 @@ export class ClockifyProvider extends BaseTimeProvider {
     const all: any[] = [];
     let page = 1;
     while (true) {
-      try {
-        const response = await axios.get(
-          `${CLOCKIFY_API}/workspaces/${this.workspaceId}/user/${this.userId}/time-entries`,
-          {
-            params: { start, end, 'page-size': PAGE_SIZE, page },
-            headers: { 'X-Api-Key': token }
-          }
-        );
-        const batch: any[] = response.data || [];
-        all.push(...batch);
-        if (batch.length < PAGE_SIZE) break;
-        page++;
-      } catch (error) {
-        if (axios.isAxiosError(error)) {
-          const errorMsg = error.response?.data ? JSON.stringify(error.response.data) : error.message;
-          console.error('[Clockify API Error]', errorMsg);
-          if (error.response?.status === 400) {
-            throw new Error(`Clockify API Fehler (400): ${errorMsg}`);
-          }
+      const response = await providerGet(
+        `${CLOCKIFY_API}/workspaces/${this.workspaceId}/user/${this.userId}/time-entries`,
+        {
+          params: { start, end, 'page-size': PAGE_SIZE, page },
+          headers: { 'X-Api-Key': token }
         }
-        throw error;
-      }
+      );
+      const batch: any[] = response.data || [];
+      all.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
+      page++;
     }
 
     return all;
@@ -157,26 +139,6 @@ export class ClockifyProvider extends BaseTimeProvider {
       project: projectName,
       description: rawEntry.description || ''
     };
-  }
-
-  async validate(): Promise<boolean> {
-    const token = loadSecret('clockify_api_token', { required: false });
-    if (!token) return false;
-
-    try {
-      await axios.get(`${CLOCKIFY_API}/user`, {
-        headers: { 'X-Api-Key': token }
-      });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private requireToken(): string {
-    const token = loadSecret('clockify_api_token', { required: false });
-    if (!token) throw new Error('CLOCKIFY_API_TOKEN not configured (check environment or Docker secrets)');
-    return token;
   }
 }
 
