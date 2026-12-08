@@ -8,99 +8,68 @@ The deploy host is at `/var/www/track.vihais.com/time-tracker`. From there:
 
 The script disk-checks → `pg_dump` backup → `git pull origin main` → `docker compose down/build/up` → status report. It uses **docker compose v2** (`docker compose`, space — not the hyphenated v1).
 
-## Adding a new API-token sync provider
+## Provider credentials
 
-Adding a third-party sync (Toggl / Tempo / Clockify / ...) requires code **plus** a one-time per-environment ops step. Code alone is not enough — production will return *"<PROVIDER>_API_TOKEN not configured"* until the secret is wired through Docker.
+In Settings → API-Tokens the administrator can replace the Tempo, Toggl,
+Clockify and Jira credentials independently. Each save checks the credential
+with a read-only provider request before replacing the current value. The
+next sync loads the new value. Jira issue resolution also uses the existing
+`JIRA_BASE_URL` (HTTPS) and `JIRA_EMAIL` settings.
 
-### 1. Backend reads it via `loadSecret`
+### One-time encryption key setup
 
-```ts
-const token = loadSecret('<provider>_api_token', { required: false });
+Before the first deployment of this version, provision the backend's dedicated
+32-byte key. On the Linux Compose host, from the project directory, run as
+an administrator. These commands refuse to overwrite an existing key.
+
+```sh
+(
+  set -euC
+  umask 077
+  openssl rand -hex 32 > docker/secrets/provider_token_key
+  chown 1000:1000 docker/secrets/provider_token_key
+  chmod 400 docker/secrets/provider_token_key
+)
 ```
 
-`loadSecret` checks `/run/secrets/<provider>_api_token` first, then falls back to `process.env.<PROVIDER>_API_TOKEN`.
+The backend runs as UID 1000 and reads the directory through a read-only
+mount. Grant that UID directory traversal. Keep only this application's
+backend secrets in the directory.
 
-### 2. Local dev: env var
+For local development, run once from the project directory as the backend user.
 
-Add to `backend/.env`:
-
-```
-<PROVIDER>_API_TOKEN="..."
-```
-
-The env-var fallback only activates when there is no Docker secret mount, which is the normal case during local dev.
-
-### 3. Production: Docker secret (three places must align)
-
-**a) Host file** at `docker/secrets/<provider>_api_token`. **Mode MUST be `644`** — the container runs as the `node` user (UID 1000), not root, and a `600` file would be unreadable. All other tokens in the repo are 644; match them.
-
-```bash
-echo -n "<api-key>" > docker/secrets/<provider>_api_token
-chmod 644 docker/secrets/<provider>_api_token
+```sh
+(
+  set -euC
+  umask 077
+  mkdir -p backend/secrets
+  openssl rand -hex 32 > backend/secrets/provider_token_key
+)
 ```
 
-**b) Backend service mount** in `docker-compose.prod.yml`:
+A standalone backend can use
+`PROVIDER_TOKEN_KEY_FILE` to point to a private key file elsewhere.
 
-```yaml
-  backend:
-    secrets:
-      - ...existing...
-      - <provider>_api_token
-```
+PostgreSQL stores AES-256-GCM ciphertext with a fresh nonce for every save.
+Back up the key separately with restricted access. Restoring a database
+requires its matching key or re-entering the credentials. A process with
+control of the running backend can use its decryption capability.
 
-**c) Top-level secret declaration** in the same file:
+### Upgrade from environment variables or Docker secrets
 
-```yaml
-secrets:
-  ...existing...
-  <provider>_api_token:
-    file: ./docker/secrets/<provider>_api_token
-```
+On startup, the backend imports each existing provider token from its legacy
+Docker secret or environment variable if that provider has no database row.
+This includes the Jira token used by Tempo. An existing encrypted row wins
+on every restart. Expired tokens can be replaced under Settings → API-Tokens.
 
-### 4. Recreate the backend container
-
-`restart` is NOT enough — the secret mount only takes effect on container *create*. Force-recreate just the backend:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate backend
-```
-
-### 5. Verify
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml exec backend ls -la /run/secrets/
-# the new file must appear at -rw-r--r-- (644)
-docker compose -f docker-compose.yml -f docker-compose.prod.yml exec backend cat /run/secrets/<provider>_api_token
-# should print exactly the token
-```
-
-Then hit the Sync button in the UI; it should return the entry count instead of the *not configured* toast.
-
-## Jira issue-key resolution (Tempo)
-
-The Tempo v4 API only returns numeric issue IDs, so the backend resolves them to
-issue keys / summaries / project names via the Jira REST API (cached in the
-`JiraIssueCache` table — one Jira call per issue, ever). Without these
-credentials Tempo entries fall back to `Issue #<id>` and the sync toast says so.
-
-Three values are needed:
-
-1. **`JIRA_BASE_URL`** (e.g. `https://schubwerk.atlassian.net`) and **`JIRA_EMAIL`**
-   (the Atlassian account email) — plain env vars, not secrets. Local dev:
-   `backend/.env`. Production: the `.env` file next to the compose files on the
-   deploy host (compose v2 reads it automatically and passes both through).
-2. **`jira_api_token`** — an Atlassian API token, created at
-   <https://id.atlassian.com/manage-profile/security/api-tokens>. Wire it exactly
-   like a provider token per the playbook above (`docker/secrets/jira_api_token`,
-   mode 644, mount + declaration in `docker-compose.prod.yml` — already committed).
-
-After recreating the backend, run a Tempo sync: new entries get real keys, and a
-one-time backfill rewrites all historic `Issue #<id>` entries in the database.
+After confirming the provider connections, remove the legacy provider token
+files and environment values and recreate the backend to clear its process
+environment. Rotate legacy tokens at the provider if old backups contain them.
+Retain the encryption key and application authentication secrets.
 
 ## Common pitfalls
 
 - **502s after `--force-recreate backend`.** The frontend's nginx resolves the `backend` hostname once at startup and keeps proxying to the old container IP after a recreate. Always follow up with `docker compose -f docker-compose.yml -f docker-compose.prod.yml restart frontend`. (The full `deploy-prod.sh` is unaffected — it recreates everything.)
-- **644 vs 600.** Docker mirrors the host file's mode into `/run/secrets/`. Permissions narrower than 644 lock out the non-root container user.
 - **`docker compose restart` doesn't pick up new secrets.** Force-recreate the affected service.
 - **`backend/.env` is irrelevant in prod.** That file is on the host filesystem, but the backend runs inside the container with only the env vars defined by `docker-compose.prod.yml`. The env-var path is only for local dev.
 - **docker-compose v1 (`docker-compose`, hyphenated) is dead on this host.** Its `KeyError: 'ContainerConfig'` crash on modern Docker engines made `--force-recreate` unusable. Always use `docker compose` (v2, space).

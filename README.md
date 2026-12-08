@@ -74,7 +74,7 @@ The frontend will be available at `http://localhost:5173`. API requests to `/api
 
 ### Environment Configuration
 
-**Production** uses Docker Secrets exclusively (no `.env.prod` needed).
+**Production** reads secret files from `docker/secrets/`. Provider credentials are managed in Settings.
 
 **Development** uses a single `backend/.env` file.
 
@@ -82,7 +82,7 @@ Configure your environment by creating the appropriate secret files (production)
 
 ### Docker Secrets Setup
 
-Production deployment uses Docker secrets for ALL sensitive data (no environment variables needed). Create the following files in `docker/secrets/`:
+Production reads backend secrets from a read-only mount. Create the following files in `docker/secrets/`.
 
 ```bash
 # Create secrets directory if it doesn't exist
@@ -99,12 +99,6 @@ echo "your_secure_db_password" > docker/secrets/db_password
 
 # Generate admin password hash (requires bcrypt, cost 10)
 npx bcrypt-cli hash "your_admin_password" > docker/secrets/admin_password_hash
-
-# Add Toggl API token (get from https://track.toggl.com/profile)
-echo "your_toggl_api_token" > docker/secrets/toggl_api_token
-
-# Add Tempo API token (get from Jira Tempo settings)
-echo "your_tempo_api_token" > docker/secrets/tempo_api_token
 ```
 
 **Required secret files:**
@@ -115,8 +109,9 @@ echo "your_tempo_api_token" > docker/secrets/tempo_api_token
 | `session_secret` | Session encryption | `openssl rand -hex 32` |
 | `db_password` | PostgreSQL password | Choose a strong password |
 | `admin_password_hash` | Admin login (bcrypt) | `npx bcrypt-cli hash "password"` |
-| `toggl_api_token` | Toggl API access | From Toggl settings |
-| `tempo_api_token` | Tempo API access | From Tempo settings |
+| `provider_token_key` | Encrypts provider credentials | See key setup below |
+
+Follow the [one-time encryption key setup](DEPLOYMENT.md#one-time-encryption-key-setup) before starting the backend. Enter or replace provider credentials in Settings → API-Tokens.
 
 **Important:**
 - Never commit these files to git (`.gitignore` prevents this)

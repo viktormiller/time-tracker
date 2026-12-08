@@ -35,7 +35,9 @@ services:
       start_period: 40s
     volumes:
       - uploads_data:/app/uploads
+      - ./backend/secrets:/run/secrets:ro
     environment:
+      PROVIDER_TOKEN_KEY_FILE: /run/secrets/provider_token_key
       NODE_ENV: development
       DATABASE_URL: postgresql://timetracker:devpassword@db:5432/timetracker
       JWT_SECRET: dev-jwt-secret-must-be-at-least-32-characters-long
@@ -45,6 +47,8 @@ services:
       ADMIN_USER: ${ADMIN_USER:-admin}
       JIRA_BASE_URL: ${JIRA_BASE_URL:-}
       JIRA_EMAIL: ${JIRA_EMAIL:-}
+      # Legacy inputs for the one-time encrypted import on upgrade.
+      CLOCKIFY_API_TOKEN: ${CLOCKIFY_API_TOKEN:-}
       JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
       TEMPO_API_TOKEN: ${TEMPO_API_TOKEN:-}
       TOGGL_API_TOKEN: ${TOGGL_API_TOKEN:-}
