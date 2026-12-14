@@ -1,5 +1,6 @@
 services:
   db:
+    image: postgres:17.12-alpine
     environment:
       POSTGRES_PASSWORD_FILE: /run/secrets/db_password
       # Explicitly unset POSTGRES_PASSWORD from base config (can't use both)
@@ -23,7 +24,7 @@ services:
       sh -c "
         DB_PASS=$$(cat /run/secrets/db_password) &&
         export DATABASE_URL=postgresql://timetracker:$$DB_PASS@db:5432/timetracker &&
-        npx prisma migrate deploy &&
+        ./node_modules/.bin/prisma migrate deploy &&
         node dist/server.js
       "
 

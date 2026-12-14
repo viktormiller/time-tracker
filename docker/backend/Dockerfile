@@ -1,17 +1,19 @@
 # Stage 1: Builder
-FROM node:23-slim AS builder
+FROM node:24.23.0-bookworm-slim AS builder
 
 WORKDIR /app
 
-# Upgrade npm to version 11 for lock file compatibility
-RUN npm install -g npm@11
+# Use the npm version bundled with the pinned Node LTS image.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 
 # Copy package files
 COPY package*.json ./
 
 # Install dependencies
-# Use npm install with legacy-peer-deps to handle peer dependency conflicts
-RUN npm install --legacy-peer-deps
+# Install exactly the locked versions while preserving legacy peer resolution
+RUN npm ci --legacy-peer-deps
 
 # Copy source files
 COPY . .
@@ -27,7 +29,7 @@ RUN npm run build
 # RUN npm run test
 
 # Stage 2: Production
-FROM node:23-slim
+FROM node:24.23.0-bookworm-slim
 
 # Install openssl (required for Prisma), curl (required for health checks), and Chromium (required for Puppeteer)
 RUN apt-get update && apt-get install -y \
@@ -55,7 +57,7 @@ RUN apt-get update && apt-get install -y \
 WORKDIR /app
 
 # Configure Puppeteer to skip Chromium download (use system Chromium)
-ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
 
 # Copy package files and install production deps only
@@ -68,7 +70,10 @@ COPY --from=builder --chown=node:node /app/prisma ./prisma
 
 # Copy generated Prisma client from builder
 COPY --from=builder --chown=node:node /app/node_modules/.prisma ./node_modules/.prisma
-COPY --from=builder --chown=node:node /app/node_modules/@prisma/client ./node_modules/@prisma/client
+# Retain the locked migration CLI as well as its matching engines/client.
+COPY --from=builder --chown=node:node /app/node_modules/@prisma ./node_modules/@prisma
+COPY --from=builder --chown=node:node /app/node_modules/prisma ./node_modules/prisma
+RUN ln -sf ../prisma/build/index.js ./node_modules/.bin/prisma
 
 # Set production environment
 ENV NODE_ENV=production
@@ -83,4 +88,4 @@ USER node
 EXPOSE 3000
 
 # Run migrations and start server
-CMD ["sh", "-c", "npx prisma migrate deploy && node dist/server.js"]
+CMD ["sh", "-c", "./node_modules/.bin/prisma migrate deploy && node dist/server.js"]

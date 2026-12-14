@@ -1,13 +1,10 @@
 # Stage 1: Build
-FROM node:23-alpine AS builder
+FROM node:24.20.0-alpine AS builder
 WORKDIR /app
 
-# Upgrade npm to version 11 for lock file compatibility
-RUN npm install -g npm@11
-
 COPY package*.json ./
-# Use npm install instead of npm ci due to optional peer dependency resolution issues
-RUN npm install --frozen-lockfile
+# Install locked dependencies with their required peers.
+RUN npm ci
 COPY . .
 ARG VITE_API_URL=/api
 ENV VITE_API_URL=$VITE_API_URL
