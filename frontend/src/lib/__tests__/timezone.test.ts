@@ -22,7 +22,7 @@ describe('Timezone Utilities', () => {
       });
       global.Intl.DateTimeFormat = vi.fn().mockImplementation(() => ({
         resolvedOptions: mockResolvedOptions,
-      })) as any;
+      })) as unknown as typeof Intl.DateTimeFormat;
 
       const timezone = getTimezone();
       expect(timezone).toBe('America/New_York');
@@ -30,7 +30,7 @@ describe('Timezone Utilities', () => {
 
     it('should return UTC if window is undefined (SSR)', () => {
       const originalWindow = global.window;
-      // @ts-ignore
+      // @ts-expect-error simulating SSR environment without window
       delete global.window;
 
       const timezone = getTimezone();
@@ -77,7 +77,7 @@ describe('Timezone Utilities', () => {
       });
       global.Intl.DateTimeFormat = vi.fn().mockImplementation(() => ({
         resolvedOptions: mockResolvedOptions,
-      })) as any;
+      })) as unknown as typeof Intl.DateTimeFormat;
 
       setTimezone('Asia/Seoul');
       localStorage.setItem('user_timezone_preference', 'Asia/Seoul');
@@ -97,7 +97,7 @@ describe('Timezone Utilities', () => {
       });
       global.Intl.DateTimeFormat = vi.fn().mockImplementation(() => ({
         resolvedOptions: mockResolvedOptions,
-      })) as any;
+      })) as unknown as typeof Intl.DateTimeFormat;
 
       const timezone = getBrowserTimezone();
       expect(timezone).toBe('Europe/Paris');
@@ -105,7 +105,7 @@ describe('Timezone Utilities', () => {
 
     it('should return UTC if window is undefined', () => {
       const originalWindow = global.window;
-      // @ts-ignore
+      // @ts-expect-error simulating SSR environment without window
       delete global.window;
 
       const timezone = getBrowserTimezone();
@@ -122,7 +122,7 @@ describe('Timezone Utilities', () => {
       });
       global.Intl.DateTimeFormat = vi.fn().mockImplementation(() => ({
         resolvedOptions: mockResolvedOptions,
-      })) as any;
+      })) as unknown as typeof Intl.DateTimeFormat;
 
       const timezone = getBrowserTimezone();
       expect(timezone).toBe('Europe/London');

@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { PrismaClient } from '@prisma/client';
 import fastifyStatic from '@fastify/static';
 import path from 'path';
-import fs from 'fs';
+import fs from 'fs/promises';
 import {
   createPropertySchema,
   updatePropertySchema,
@@ -14,15 +14,21 @@ import {
 } from '../schemas/utility.schema';
 import {
   proRateMonthly,
-  proRateDaily,
-  priceAt,
-  shiftDayKey,
-  CO2_FACTORS_KG_PER_UNIT,
+  computeConsumptionSummary,
 } from '../utils/consumption';
+import { prisma as defaultPrisma } from '../lib/prisma';
 
-const prisma = new PrismaClient();
+const ALLOWED_IMAGE_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
 
-export async function utilityRoutes(fastify: FastifyInstance) {
+export async function utilityRoutes(
+  fastify: FastifyInstance,
+  options: { prisma?: PrismaClient } = {}
+) {
+  const prisma = options.prisma ?? defaultPrisma;
   // Register static file serving for meter photos (within protected scope)
   fastify.register(fastifyStatic, {
     root: path.join(process.cwd(), 'uploads'),
@@ -229,7 +235,12 @@ export async function utilityRoutes(fastify: FastifyInstance) {
 
       const meters = await prisma.meter.findMany({
         where: { type, ...(propertyId ? { propertyId } : {}) },
-        include: { readings: { orderBy: { readingDate: 'asc' } } },
+        select: {
+          readings: {
+            orderBy: { readingDate: 'asc' },
+            select: { readingDate: true, value: true },
+          },
+        },
       });
 
       const unitMap: Record<string, string> = { STROM: 'kWh', GAS: 'm³', WASSER_WARM: 'm³' };
@@ -263,71 +274,19 @@ export async function utilityRoutes(fastify: FastifyInstance) {
 
       const meters = await prisma.meter.findMany({
         where: { type, ...(propertyId ? { propertyId } : {}) },
-        include: {
-          readings: { orderBy: { readingDate: 'asc' } },
-          prices: { orderBy: { validFrom: 'asc' } },
+        select: {
+          readings: {
+            orderBy: { readingDate: 'asc' },
+            select: { readingDate: true, value: true },
+          },
+          prices: {
+            orderBy: { validFrom: 'asc' },
+            select: { pricePerUnit: true, validFrom: true },
+          },
         },
       });
 
-      // Merge all meters into one day → {consumption, cost} map; cost only
-      // for days covered by a price (prices are per meter)
-      const days = new Map<string, { consumption: number; cost: number; pricedConsumption: number }>();
-      for (const meter of meters) {
-        const daily = proRateDaily(meter.readings);
-        for (const [day, consumption] of daily) {
-          const price = priceAt(meter.prices, day);
-          const agg = days.get(day) ?? { consumption: 0, cost: 0, pricedConsumption: 0 };
-          agg.consumption += consumption;
-          if (price !== null) {
-            agg.cost += consumption * price;
-            agg.pricedConsumption += consumption;
-          }
-          days.set(day, agg);
-        }
-      }
-
-      const co2Factor = CO2_FACTORS_KG_PER_UNIT[type] ?? null;
-      const round2 = (n: number) => Math.round(n * 100) / 100;
-
-      const sumPeriod = (from: string, to: string) => {
-        let consumption = 0;
-        let cost = 0;
-        let pricedConsumption = 0;
-        for (const [day, agg] of days) {
-          if (day >= from && day <= to) {
-            consumption += agg.consumption;
-            cost += agg.cost;
-            pricedConsumption += agg.pricedConsumption;
-          }
-        }
-        return {
-          consumption: round2(consumption),
-          cost: pricedConsumption > 0 ? round2(cost) : null,
-          // Lets the UI flag costs that cover only part of the consumption
-          // (e.g. a second meter without prices)
-          pricedConsumption: round2(pricedConsumption),
-          co2Kg: co2Factor !== null ? round2(consumption * co2Factor) : null,
-        };
-      };
-
-      const today = new Date().toISOString().split('T')[0];
-      const year = Number(today.slice(0, 4));
-      const monthDay = today.slice(5);
-
-      const unitMap: Record<string, string> = { STROM: 'kWh', GAS: 'm³', WASSER_WARM: 'm³' };
-
-      return {
-        unit: unitMap[type] || 'kWh',
-        hasPrices: meters.some(m => m.prices.length > 0),
-        asOf: today,
-        periods: {
-          currentYear: sumPeriod(`${year}-01-01`, today),
-          previousYearSamePeriod: sumPeriod(`${year - 1}-01-01`, `${year - 1}-${monthDay}`),
-          previousYearTotal: sumPeriod(`${year - 1}-01-01`, `${year - 1}-12-31`),
-          rolling12m: sumPeriod(shiftDayKey(today, -364), today),
-          priorRolling12m: sumPeriod(shiftDayKey(today, -729), shiftDayKey(today, -365)),
-        },
-      };
+      return computeConsumptionSummary(meters, type);
     } catch (error) {
       fastify.log.error(error);
       reply.status(500).send({ error: 'Failed to fetch consumption summary' });
@@ -397,7 +356,15 @@ export async function utilityRoutes(fastify: FastifyInstance) {
       const readings = await prisma.meterReading.findMany({
         where: { meterId },
         orderBy: { readingDate: 'asc' }, // CRITICAL: asc for correct consumption calculation
-        include: { meter: true },
+        select: {
+          id: true,
+          readingDate: true,
+          value: true,
+          photoPath: true,
+          notes: true,
+          createdAt: true,
+          meter: { select: { unit: true } },
+        },
       });
 
       // Calculate consumption on-demand (LOCKED DECISION: not stored)
@@ -442,13 +409,14 @@ export async function utilityRoutes(fastify: FastifyInstance) {
         existing.map(r => r.readingDate.toISOString().split('T')[0])
       );
 
-      // Separate new entries from duplicates
+      // Separate new entries from duplicates (including duplicates within the payload)
       const toCreate: { readingDate: string; value: number }[] = [];
       let skipped = 0;
       for (const r of newReadings) {
         if (existingDates.has(r.readingDate)) {
           skipped++;
         } else {
+          existingDates.add(r.readingDate);
           toCreate.push(r);
         }
       }
@@ -472,15 +440,16 @@ export async function utilityRoutes(fastify: FastifyInstance) {
         }
       }
 
-      // Insert all in a transaction
+      // Insert all in a single multi-row SQL INSERT statement
       if (toCreate.length > 0) {
-        await prisma.$transaction(
-          toCreate.map(r =>
-            prisma.meterReading.create({
-              data: { meterId, readingDate: new Date(r.readingDate), value: r.value },
-            })
-          )
-        );
+        await prisma.meterReading.createMany({
+          data: toCreate.map(r => ({
+            meterId,
+            readingDate: new Date(r.readingDate),
+            value: r.value,
+          })),
+          skipDuplicates: true,
+        });
       }
 
       return { created: toCreate.length, skipped };
@@ -496,14 +465,26 @@ export async function utilityRoutes(fastify: FastifyInstance) {
       const data = createReadingSchema.parse(request.body);
 
       // Application-level monotonic validation (primary - gives user-friendly errors)
-      // Check previous reading
-      const previousReading = await prisma.meterReading.findFirst({
-        where: {
-          meterId: data.meterId,
-          readingDate: { lt: new Date(data.readingDate) },
-        },
-        orderBy: { readingDate: 'desc' },
-      });
+      // Fetch previous and next readings in parallel
+      const readingDateObj = new Date(data.readingDate);
+      const [previousReading, nextReading] = await Promise.all([
+        prisma.meterReading.findFirst({
+          where: {
+            meterId: data.meterId,
+            readingDate: { lt: readingDateObj },
+          },
+          orderBy: { readingDate: 'desc' },
+          select: { value: true, readingDate: true },
+        }),
+        prisma.meterReading.findFirst({
+          where: {
+            meterId: data.meterId,
+            readingDate: { gt: readingDateObj },
+          },
+          orderBy: { readingDate: 'asc' },
+          select: { value: true, readingDate: true },
+        }),
+      ]);
 
       if (previousReading && data.value < previousReading.value) {
         return reply.code(400).send({
@@ -516,15 +497,6 @@ export async function utilityRoutes(fastify: FastifyInstance) {
           },
         });
       }
-
-      // Check next reading (if inserting between existing readings)
-      const nextReading = await prisma.meterReading.findFirst({
-        where: {
-          meterId: data.meterId,
-          readingDate: { gt: new Date(data.readingDate) },
-        },
-        orderBy: { readingDate: 'asc' },
-      });
 
       if (nextReading && data.value > nextReading.value) {
         return reply.code(400).send({
@@ -583,15 +555,27 @@ export async function utilityRoutes(fastify: FastifyInstance) {
         const newValue = data.value ?? currentReading.value;
         const newDate = data.readingDate ? new Date(data.readingDate) : currentReading.readingDate;
 
-        // Check previous reading (exclude current reading by ID)
-        const previousReading = await prisma.meterReading.findFirst({
-          where: {
-            meterId: currentReading.meterId,
-            readingDate: { lt: newDate },
-            id: { not: id },
-          },
-          orderBy: { readingDate: 'desc' },
-        });
+        // Check previous and next readings in parallel (exclude current reading by ID)
+        const [previousReading, nextReading] = await Promise.all([
+          prisma.meterReading.findFirst({
+            where: {
+              meterId: currentReading.meterId,
+              readingDate: { lt: newDate },
+              id: { not: id },
+            },
+            orderBy: { readingDate: 'desc' },
+            select: { value: true, readingDate: true },
+          }),
+          prisma.meterReading.findFirst({
+            where: {
+              meterId: currentReading.meterId,
+              readingDate: { gt: newDate },
+              id: { not: id },
+            },
+            orderBy: { readingDate: 'asc' },
+            select: { value: true, readingDate: true },
+          }),
+        ]);
 
         if (previousReading && newValue < previousReading.value) {
           return reply.code(400).send({
@@ -604,16 +588,6 @@ export async function utilityRoutes(fastify: FastifyInstance) {
             },
           });
         }
-
-        // Check next reading (exclude current reading by ID)
-        const nextReading = await prisma.meterReading.findFirst({
-          where: {
-            meterId: currentReading.meterId,
-            readingDate: { gt: newDate },
-            id: { not: id },
-          },
-          orderBy: { readingDate: 'asc' },
-        });
 
         if (nextReading && newValue > nextReading.value) {
           return reply.code(400).send({
@@ -680,9 +654,9 @@ export async function utilityRoutes(fastify: FastifyInstance) {
         return reply.code(400).send({ error: 'No file uploaded' });
       }
 
-      // Validate file type
-      const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
-      if (!allowedTypes.includes(data.mimetype)) {
+      // Validate file type and derive extension safely from mimetype
+      const ext = ALLOWED_IMAGE_EXTENSIONS[data.mimetype];
+      if (!ext) {
         return reply.code(400).send({
           error: 'Only JPEG, PNG, and WebP images are allowed',
         });
@@ -690,16 +664,14 @@ export async function utilityRoutes(fastify: FastifyInstance) {
 
       const uploadDir = path.join(process.cwd(), 'uploads', 'meter-photos');
 
-      // Ensure directory exists
-      fs.mkdirSync(uploadDir, { recursive: true });
+      // Non-blocking async directory creation & file write
+      await fs.mkdir(uploadDir, { recursive: true });
 
-      const ext = path.extname(data.filename);
       const filename = `${id}-${Date.now()}${ext}`;
       const filepath = path.join(uploadDir, filename);
 
-      // Save file
       const buffer = await data.toBuffer();
-      fs.writeFileSync(filepath, buffer);
+      await fs.writeFile(filepath, buffer);
 
       // Update reading with photo path
       await prisma.meterReading.update({

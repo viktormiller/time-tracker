@@ -1,20 +1,9 @@
-import { createContext, useContext, useState, useEffect, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
 import axios from 'axios';
 import { toast } from '../hooks/useToast';
+import { AuthContext, type AuthContextType } from './auth';
 
 const API_URL = '/api';
-
-// Auth context type definition
-interface AuthContextType {
-  user: { userId: number; role: string } | null;
-  accessToken: string | null;
-  isAuthenticated: boolean;
-  login: (username: string, password: string) => Promise<void>;
-  logout: () => Promise<void>;
-}
-
-// Create auth context
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 // Token refresh state: promise-based queue so parallel 401s share one refresh
 let isRefreshing = false;
@@ -27,18 +16,14 @@ axios.interceptors.response.use(
     const originalRequest = error.config;
 
     // Extract the URL path from the request (handle both relative and absolute URLs)
-    const requestPath = originalRequest.url || '';
+    const requestPath = originalRequest?.url || '';
     const isRefreshEndpoint = requestPath.includes('/auth/refresh');
     const isLoginEndpoint = requestPath.includes('/auth/login');
     const isLogoutEndpoint = requestPath.includes('/auth/logout');
 
-    // Don't retry if:
-    // 1. Not a 401 error
-    // 2. Already retried this request
-    // 3. The failing request was the refresh endpoint itself (prevents infinite loop)
-    // 4. The failing request was login or logout
     if (
       error.response?.status !== 401 ||
+      !originalRequest ||
       originalRequest._retry ||
       isRefreshEndpoint ||
       isLoginEndpoint ||
@@ -61,6 +46,9 @@ axios.interceptors.response.use(
       .post(`${API_URL}/auth/refresh`)
       .then((response) => {
         const { accessToken } = response.data;
+
+        // Keep axios default header in sync so subsequent requests don't hit 401 again!
+        axios.defaults.headers.common['Authorization'] = `Bearer ${accessToken}`;
 
         // Update token in memory
         if (window.authState) {
@@ -101,15 +89,13 @@ declare global {
   }
 }
 
-// Auth provider component
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<{ userId: number; role: string } | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
 
   const isAuthenticated = !!accessToken && !!user;
 
-  // Login function
-  const login = async (username: string, password: string) => {
+  const login = useCallback(async (username: string, password: string) => {
     try {
       const response = await axios.post(`${API_URL}/auth/login`, {
         username,
@@ -118,7 +104,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       const { accessToken: token } = response.data;
 
-      // Decode JWT payload to get user info (simple base64 decode)
+      // Decode JWT payload to get user info
       const payload = JSON.parse(atob(token.split('.')[1]));
 
       setAccessToken(token);
@@ -127,55 +113,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         role: payload.role,
       });
 
-      // Set default authorization header for future requests
       axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-
-      // Store login timestamp for session expiry tracking
       localStorage.setItem('sessionStart', Date.now().toString());
     } catch (error) {
       console.error('Login failed:', error);
       throw error;
     }
-  };
+  }, []);
 
-  // Logout function
-  const logout = async () => {
-    try {
-      // Call logout endpoint if authenticated
-      if (accessToken) {
-        await axios.post(`${API_URL}/auth/logout`, {}, {
-          headers: { Authorization: `Bearer ${accessToken}` }
-        });
-      }
-    } catch (error) {
-      console.error('Logout request failed:', error);
-      // Continue with local logout even if API call fails
-    } finally {
-      // Clear local state
-      setAccessToken(null);
-      setUser(null);
-      delete axios.defaults.headers.common['Authorization'];
-      localStorage.removeItem('sessionStart');
-    }
-  };
-
-  // Handle logout from interceptor
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     setAccessToken(null);
     setUser(null);
     delete axios.defaults.headers.common['Authorization'];
     localStorage.removeItem('sessionStart');
-  };
+  }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      if (accessToken) {
+        await axios.post(
+          `${API_URL}/auth/logout`,
+          {},
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+      }
+    } catch (error) {
+      console.error('Logout request failed:', error);
+    } finally {
+      handleLogout();
+    }
+  }, [accessToken, handleLogout]);
 
   // Restore session on mount
   useEffect(() => {
     const restoreSession = async () => {
       try {
-        // Try to refresh token (uses HttpOnly cookie)
         const response = await axios.post(`${API_URL}/auth/refresh`);
         const { accessToken: token } = response.data;
-
-        // Decode JWT payload to get user info
         const payload = JSON.parse(atob(token.split('.')[1]));
 
         setAccessToken(token);
@@ -183,12 +157,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           userId: payload.userId,
           role: payload.role,
         });
-
-        // Set default authorization header
         axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-      } catch (error) {
+      } catch {
         // No valid session - stay logged out
-        console.log('No existing session found');
       }
     };
 
@@ -205,7 +176,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       delete window.authState;
     };
-  }, []);
+  }, [handleLogout]);
 
   // Session expiry warning (check every hour)
   const sessionWarningShown = useRef(false);
@@ -236,26 +207,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
 
     checkSessionExpiry();
-    const interval = setInterval(checkSessionExpiry, 60 * 60 * 1000); // every hour
+    const interval = setInterval(checkSessionExpiry, 60 * 60 * 1000);
     return () => clearInterval(interval);
-  }, [isAuthenticated]);
+  }, [isAuthenticated, handleLogout]);
 
-  const value: AuthContextType = {
-    user,
-    accessToken,
-    isAuthenticated,
-    login,
-    logout,
-  };
+  const value = useMemo<AuthContextType>(
+    () => ({
+      user,
+      accessToken,
+      isAuthenticated,
+      login,
+      logout,
+    }),
+    [user, accessToken, isAuthenticated, login, logout]
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
-}
-
-// useAuth hook
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
 }

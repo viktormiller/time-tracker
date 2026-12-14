@@ -13,7 +13,7 @@ export class ProviderRequestError extends Error {
 // Axios errors can contain the entire authenticated request, including its headers.
 export async function providerGet(url: string, config: AxiosRequestConfig) {
   try {
-    return await axios.get(url, { ...config, maxRedirects: 0 });
+    return await axios.get(url, { timeout: 30000, ...config, maxRedirects: 0 });
   } catch (err) {
     throw new ProviderRequestError(axios.isAxiosError(err) ? err.response?.status : undefined);
   }

@@ -27,20 +27,13 @@ export function ProjectFilter({ value, onChange, projects }: ProjectFilterProps)
   }, [projects, query]);
 
   useEffect(() => {
-    if (open) {
-      setHighlight(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
-    } else {
-      setQuery('');
-    }
-  }, [open]);
-
-  useEffect(() => { setHighlight(0); }, [query]);
-
-  useEffect(() => {
     if (!open) return;
+    requestAnimationFrame(() => inputRef.current?.focus());
     const onMouseDown = (e: MouseEvent) => {
-      if (!containerRef.current?.contains(e.target as Node)) setOpen(false);
+      if (!containerRef.current?.contains(e.target as Node)) {
+        setOpen(false);
+        setQuery('');
+      }
     };
     document.addEventListener('mousedown', onMouseDown);
     return () => document.removeEventListener('mousedown', onMouseDown);
@@ -52,9 +45,22 @@ export function ProjectFilter({ value, onChange, projects }: ProjectFilterProps)
     (el as HTMLElement | null)?.scrollIntoView({ block: 'nearest' });
   }, [highlight, open]);
 
+  const toggleOpen = () => {
+    setOpen(o => {
+      const next = !o;
+      if (next) {
+        setHighlight(0);
+      } else {
+        setQuery('');
+      }
+      return next;
+    });
+  };
+
   const choose = (next: string) => {
     onChange(next);
     setOpen(false);
+    setQuery('');
   };
 
   const onKeyDown: React.KeyboardEventHandler<HTMLInputElement> = (e) => {
@@ -62,6 +68,7 @@ export function ProjectFilter({ value, onChange, projects }: ProjectFilterProps)
     if (e.key === 'Escape') {
       e.preventDefault();
       setOpen(false);
+      setQuery('');
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       setHighlight(h => Math.min(h + 1, total - 1));
@@ -95,7 +102,7 @@ export function ProjectFilter({ value, onChange, projects }: ProjectFilterProps)
     <div ref={containerRef} className="relative">
       <button
         type="button"
-        onClick={() => setOpen(o => !o)}
+        onClick={toggleOpen}
         aria-haspopup="listbox"
         aria-expanded={open}
         className={`inline-flex items-center gap-2 h-10 w-56 px-3 rounded-lg border bg-gray-50 dark:bg-gray-700 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 ${
@@ -135,7 +142,10 @@ export function ProjectFilter({ value, onChange, projects }: ProjectFilterProps)
               ref={inputRef}
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setHighlight(0);
+              }}
               onKeyDown={onKeyDown}
               placeholder="Projekt suchen..."
               className="flex-1 bg-transparent text-sm text-gray-700 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 focus:outline-none"

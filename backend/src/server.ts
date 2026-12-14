@@ -3,7 +3,7 @@ import { ProviderFactory } from './providers/provider.factory';
 import Fastify from 'fastify';
 import multipart from '@fastify/multipart';
 import cors from '@fastify/cors';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from './lib/prisma';
 import { TogglCsvAdapter } from './adapters/toggl-csv.adapter';
 import { TempoCsvAdapter } from './adapters/tempo-csv.adapter';
 import { ClockifyCsvAdapter } from './adapters/clockify-csv.adapter';
@@ -21,12 +21,15 @@ import { utilityRoutes } from './routes/utility.routes';
 import { createTimeEntrySchema, calculateDuration, generateManualExternalId } from './schemas/time-entry.schema';
 import { fromZonedTime } from 'date-fns-tz';
 
-const prisma = new PrismaClient();
 // trustProxy: rate limiting keys on the real client IP from X-Forwarded-For
 // (set by nginx) instead of lumping all visitors into the proxy's bucket
 const app = Fastify({
   logger: { redact: ['req.body.token', 'req.headers.authorization', 'req.headers.cookie'] },
   trustProxy: true
+});
+
+app.addHook('onClose', async () => {
+  await prisma.$disconnect();
 });
 
 // Register plugins
@@ -67,70 +70,61 @@ app.register(async (protectedRoutes) => {
   protectedRoutes.register(exportRoutes);
 
   // Register summary routes
-  protectedRoutes.register(summaryRoutes);
+  protectedRoutes.register(summaryRoutes, { prisma });
 
   // Register estimate routes
-  protectedRoutes.register(estimateRoutes);
+  protectedRoutes.register(estimateRoutes, { prisma });
 
   // Register utility routes
-  protectedRoutes.register(utilityRoutes);
+  protectedRoutes.register(utilityRoutes, { prisma });
 
   // Get Jira configuration for frontend
-  protectedRoutes.get('/config/jira', async (request, reply) => {
+  protectedRoutes.get('/config/jira', async () => {
     return {
       baseUrl: process.env.JIRA_BASE_URL || null,
       configured: !!process.env.JIRA_BASE_URL
     };
   });
 
-  // Get provider status
-  protectedRoutes.get('/providers/status', async (request, reply) => {
-    const providers = await ProviderFactory.getAllProviders(prisma);
+  // Get provider status (1 groupBy DB query instead of 8 sequential/per-source queries)
+  protectedRoutes.get('/providers/status', async () => {
+    const [providers, statsBySource] = await Promise.all([
+      ProviderFactory.getAllProviders(prisma),
+      prisma.timeEntry.groupBy({
+        by: ['source'],
+        _count: { _all: true },
+        _max: { createdAt: true },
+      }),
+    ]);
+
+    const sourceStats = new Map(
+      statsBySource.map((row) => [
+        row.source,
+        { count: row._count._all, lastSync: row._max.createdAt || null },
+      ])
+    );
 
     const statuses = await Promise.all(
       providers.map(async (provider) => {
         const name = provider.getName();
-
-        // Validate provider configuration
         const isValid = await provider.validate();
-
-        // Get entry count from database
-        const entryCount = await prisma.timeEntry.count({
-          where: { source: name }
-        });
-
-        // Get last sync time (most recent entry's createdAt)
-        const lastEntry = await prisma.timeEntry.findFirst({
-          where: { source: name },
-          orderBy: { createdAt: 'desc' },
-          select: { createdAt: true }
-        });
+        const stats = sourceStats.get(name);
 
         return {
           name,
           configured: isValid,
-          entryCount,
-          lastSync: lastEntry?.createdAt || null
+          entryCount: stats?.count ?? 0,
+          lastSync: stats?.lastSync ?? null,
         };
       })
     );
 
-    // Add manual entry status
-    const manualCount = await prisma.timeEntry.count({
-      where: { source: 'MANUAL' }
-    });
-
-    const lastManualEntry = await prisma.timeEntry.findFirst({
-      where: { source: 'MANUAL' },
-      orderBy: { createdAt: 'desc' },
-      select: { createdAt: true }
-    });
-
+    const manualStats = sourceStats.get('MANUAL');
     statuses.push({
       name: 'MANUAL',
       configured: true,
-      entryCount: manualCount,
-      lastSync: lastManualEntry?.createdAt || null
+      entryCount: manualStats?.count ?? 0,
+      lastSync: manualStats?.lastSync ?? null,
     });
 
     return { providers: statuses };
@@ -226,38 +220,46 @@ app.register(async (protectedRoutes) => {
       req.log.error(result.errors);
     }
 
-    // Batch insert into Database
-    let count = 0;
-    for (const entry of result.entries) {
-
-      const extId = entry.externalId || `FALLBACK_${entry.source}_${entry.date.getTime()}_${Math.random()}`;
-
-      await prisma.timeEntry.upsert({
-          where: {
+    // Batch upsert into database in chunks of 50 (deduped by source+externalId)
+    const deduped = new Map<string, { entry: typeof result.entries[number]; extId: string }>();
+    for (let i = 0; i < result.entries.length; i++) {
+      const entry = result.entries[i];
+      const extId = entry.externalId || `FALLBACK_${entry.source}_${entry.date.getTime()}_${i}`;
+      deduped.set(`${entry.source}:${extId}`, { entry, extId });
+    }
+    const items = Array.from(deduped.values());
+    const BATCH_SIZE = 50;
+    for (let i = 0; i < items.length; i += BATCH_SIZE) {
+      const chunk = items.slice(i, i + BATCH_SIZE);
+      await prisma.$transaction(
+        chunk.map(({ entry, extId }) =>
+          prisma.timeEntry.upsert({
+            where: {
               source_externalId: {
-                  source: entry.source,
-                  externalId: extId
+                source: entry.source,
+                externalId: extId
               }
-          },
-          update: {
+            },
+            update: {
               // Wenn es den Eintrag schon gibt: Update machen (z.B. Description geändert?)
               duration: entry.duration,
               description: entry.description,
               project: entry.project
-          },
-          create: {
+            },
+            create: {
               source: entry.source,
               externalId: extId,
               date: entry.date,
               duration: entry.duration,
               project: entry.project,
               description: entry.description
-          }
-      });
-      count++;
+            }
+          })
+        )
+      );
     }
 
-    return { message: 'Import successful', imported: count, errors: result.errors };
+    return { message: 'Import successful', imported: result.entries.length, errors: result.errors };
   });
 
   // Toggl Sync Route
@@ -438,6 +440,14 @@ app.register(async (protectedRoutes) => {
   });
 
 }, { prefix: '/api' });
+
+// Graceful shutdown so PostgreSQL connections close cleanly
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, async () => {
+    await app.close();
+    process.exit(0);
+  });
+}
 
 // Start Server
 const start = async () => {

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { ArrowLeft, Menu, Plus, MoreVertical, Edit2, Archive, Upload, Euro } from 'lucide-react';
 import { EmptyState } from '../components/utilities/EmptyState';
@@ -76,16 +76,18 @@ export function Utilities({ onBack, toggleSidebar }: UtilitiesProps) {
     localStorage.setItem('verbrauch.allProperties', String(checked));
   };
 
+  const readingsRequestId = useRef(0);
+
   // API functions
-  const fetchProperties = async () => {
+  const fetchProperties = useCallback(async () => {
     try {
       const response = await axios.get<Property[]>('/api/utilities/properties');
       setProperties(response.data);
 
       // Auto-select first active property if none selected
-      if (!selectedPropertyId && response.data.length > 0) {
+      if (response.data.length > 0) {
         const firstActive = response.data.find(p => !p.movedOut) || response.data[0];
-        setSelectedPropertyId(firstActive.id);
+        setSelectedPropertyId(prev => prev ?? firstActive.id);
       }
 
       return response.data;
@@ -94,9 +96,9 @@ export function Utilities({ onBack, toggleSidebar }: UtilitiesProps) {
       toast.error('Fehler beim Laden der Wohnungen');
       return [];
     }
-  };
+  }, [toast]);
 
-  const fetchMeters = async (propertyId?: string) => {
+  const fetchMeters = useCallback(async (propertyId?: string) => {
     setLoading(true);
     try {
       const pid = propertyId || selectedPropertyId;
@@ -113,20 +115,27 @@ export function Utilities({ onBack, toggleSidebar }: UtilitiesProps) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedPropertyId, showArchived, toast]);
 
-  const fetchReadings = async (meterId: string) => {
+  const fetchReadings = useCallback(async (meterId: string) => {
+    const reqId = ++readingsRequestId.current;
     setReadingsLoading(true);
     try {
       const response = await axios.get<MeterReading[]>(`/api/utilities/meters/${meterId}/readings`);
-      setReadings(response.data);
+      if (reqId === readingsRequestId.current) {
+        setReadings(response.data);
+      }
     } catch (err) {
       console.error('Failed to fetch readings:', err);
-      toast.error('Fehler beim Laden der Ablesungen');
+      if (reqId === readingsRequestId.current) {
+        toast.error('Fehler beim Laden der Ablesungen');
+      }
     } finally {
-      setReadingsLoading(false);
+      if (reqId === readingsRequestId.current) {
+        setReadingsLoading(false);
+      }
     }
-  };
+  }, [toast]);
 
   const deleteMeter = async (id: string) => {
     if (!confirm('Dieser Zähler wird archiviert. Alle Ablesungen bleiben erhalten.')) {
@@ -173,18 +182,22 @@ export function Utilities({ onBack, toggleSidebar }: UtilitiesProps) {
   // Effects
   useEffect(() => {
     fetchProperties();
-  }, []);
+  }, [fetchProperties]);
 
   useEffect(() => {
     if (selectedPropertyId) {
       fetchMeters(selectedPropertyId);
     }
-  }, [selectedPropertyId, showArchived]);
+  }, [selectedPropertyId, showArchived, fetchMeters]);
+
+  const activeMetersForTab = useMemo(
+    () => meters.filter(m => m.type === activeTab && !m.deletedAt),
+    [meters, activeTab]
+  );
 
   useEffect(() => {
-    const metersOfType = meters.filter(m => m.type === activeTab && !m.deletedAt);
-    if (metersOfType.length > 0) {
-      const firstMeter = metersOfType[0];
+    if (activeMetersForTab.length > 0) {
+      const firstMeter = activeMetersForTab[0];
       setSelectedMeterId(firstMeter.id);
       setReadings([]);
       fetchReadings(firstMeter.id);
@@ -192,17 +205,23 @@ export function Utilities({ onBack, toggleSidebar }: UtilitiesProps) {
       setSelectedMeterId(null);
       setReadings([]);
     }
-  }, [activeTab, meters]);
+  }, [activeMetersForTab, fetchReadings]);
 
   // Calculate meter counts by type (only active meters)
-  const meterCounts = {
-    STROM: meters.filter(m => m.type === 'STROM' && !m.deletedAt).length,
-    GAS: meters.filter(m => m.type === 'GAS' && !m.deletedAt).length,
-    WASSER_WARM: meters.filter(m => m.type === 'WASSER_WARM' && !m.deletedAt).length,
-  };
+  const meterCounts = useMemo(
+    () => ({
+      STROM: meters.filter(m => m.type === 'STROM' && !m.deletedAt).length,
+      GAS: meters.filter(m => m.type === 'GAS' && !m.deletedAt).length,
+      WASSER_WARM: meters.filter(m => m.type === 'WASSER_WARM' && !m.deletedAt).length,
+    }),
+    [meters]
+  );
 
   // Get selected meter
-  const selectedMeter = meters.find(m => m.id === selectedMeterId);
+  const selectedMeter = useMemo(
+    () => meters.find(m => m.id === selectedMeterId),
+    [meters, selectedMeterId]
+  );
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-800 dark:text-gray-100 p-4 sm:p-6 font-sans">
@@ -377,7 +396,7 @@ export function Utilities({ onBack, toggleSidebar }: UtilitiesProps) {
 
               {/* Insights + consumption chart (year-over-year, scoped to selected
                   property or — via toggle — to all properties for full history) */}
-              {meters.filter(m => m.type === activeTab && !m.deletedAt).length > 0 && (
+              {activeMetersForTab.length > 0 && (
                 <div className="p-4 sm:p-6 border-b border-gray-200 dark:border-gray-700">
                   {properties.length > 1 && (
                     <div className="flex justify-end mb-3">

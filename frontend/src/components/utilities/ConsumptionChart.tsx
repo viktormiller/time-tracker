@@ -3,6 +3,7 @@ import axios from 'axios';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from 'recharts';
+import { useTheme } from '../../hooks/useTheme';
 
 interface MonthlyEntry {
   year: number;
@@ -31,36 +32,52 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 export function ConsumptionChart({ meterType, propertyId, refreshKey }: ConsumptionChartProps) {
-  const [data, setData] = useState<MonthlyEntry[]>([]);
-  const [unit, setUnit] = useState('');
-  const [loading, setLoading] = useState(true);
+  const { effectiveTheme } = useTheme();
+  const isDark = effectiveTheme === 'dark';
+  const requestKey = `${meterType}:${propertyId ?? ''}:${refreshKey ?? 0}`;
+  const [state, setState] = useState<{
+    key: string;
+    data: MonthlyEntry[];
+    unit: string;
+  }>({ key: '', data: [], unit: '' });
+
+  const loading = state.key !== requestKey;
+  const { data, unit } = state;
 
   useEffect(() => {
-    setLoading(true);
+    let cancelled = false;
     const params = new URLSearchParams({ type: meterType });
     if (propertyId) params.set('propertyId', propertyId);
     axios.get<ConsumptionResponse>(`/api/utilities/consumption/monthly?${params.toString()}`)
       .then((res) => {
-        setData(res.data.data);
-        setUnit(res.data.unit);
+        if (!cancelled) {
+          setState({ key: requestKey, data: res.data.data, unit: res.data.unit });
+        }
       })
       .catch(() => {
-        setData([]);
-      })
-      .finally(() => setLoading(false));
-  }, [meterType, propertyId, refreshKey]);
+        if (!cancelled) {
+          setState({ key: requestKey, data: [], unit: '' });
+        }
+      });
+    return () => { cancelled = true; };
+  }, [meterType, propertyId, requestKey]);
 
   const { chartData, years } = useMemo(() => {
     if (data.length === 0) return { chartData: [], years: [] };
 
-    const yearsSet = new Set(data.map(d => d.year));
-    const sortedYears = Array.from(yearsSet).sort();
+    const yearsSet = new Set<number>();
+    const lookup = new Map<string, number>();
+    for (const entry of data) {
+      yearsSet.add(entry.year);
+      lookup.set(`${entry.year}-${entry.month}`, entry.consumption);
+    }
+    const sortedYears = Array.from(yearsSet).sort((a, b) => a - b);
 
     const rows = MONTH_LABELS.map((label, monthIdx) => {
       const row: Record<string, string | number> = { month: label };
       for (const year of sortedYears) {
-        const entry = data.find(d => d.year === year && d.month === monthIdx);
-        if (entry) row[String(year)] = entry.consumption;
+        const val = lookup.get(`${year}-${monthIdx}`);
+        if (val !== undefined) row[String(year)] = val;
       }
       return row;
     });
@@ -84,7 +101,6 @@ export function ConsumptionChart({ meterType, propertyId, refreshKey }: Consumpt
     );
   }
 
-  const isDark = document.documentElement.classList.contains('dark');
   const minYear = years[0];
   const maxYear = years[years.length - 1];
   const title = `${TYPE_LABELS[meterType] || 'Verbrauch'} (${minYear}${minYear !== maxYear ? `–${maxYear}` : ''})`;

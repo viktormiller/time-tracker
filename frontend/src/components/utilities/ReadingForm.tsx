@@ -185,10 +185,10 @@ export function ReadingForm({ reading, meters, selectedMeterId, onClose, onSave 
 
       onSave();
       onClose();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Failed to save reading:', err);
 
-      if (err.response?.status === 400 && err.response?.data?.error) {
+      if (axios.isAxiosError(err) && err.response?.status === 400 && err.response?.data?.error) {
         const errorMessage = err.response.data.message || err.response.data.error;
         setValidationError(errorMessage);
         toast.error('Ungültige Ablesung');

@@ -78,7 +78,7 @@ export function AddEntry({ onBack, toggleSidebar, onSuccess, existingProjects }:
       if (endMinutes > startMinutes) {
         return calculateDuration(startTime, endTime);
       }
-    } catch (e) {
+    } catch {
       // Invalid time format
     }
     return null;
@@ -111,10 +111,13 @@ export function AddEntry({ onBack, toggleSidebar, onSuccess, existingProjects }:
       await axios.post(`${API_URL}/entries`, payload);
       toast.success('Entry created successfully!');
       onSuccess();
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Failed to create entry:', error);
-      if (error.response?.data?.details) {
-        const errorMessages = error.response.data.details.map((e: any) => e.message).join(' ');
+      if (axios.isAxiosError(error) && Array.isArray(error.response?.data?.details)) {
+        const errorMessages = (error.response.data.details as Array<{ message?: string }>)
+          .map((e) => e.message ?? '')
+          .filter(Boolean)
+          .join(' ');
         toast.error(`Validation error: ${errorMessages}`);
       } else {
         toast.error('Failed to create entry. Please try again.');

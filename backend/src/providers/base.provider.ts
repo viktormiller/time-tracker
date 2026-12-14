@@ -81,14 +81,27 @@ export abstract class BaseTimeProvider implements TimeProvider {
   }
 
   /**
-   * Shared upsert logic for time entries
+   * Shared upsert logic for time entries.
+   * Deduplicates by externalId (last write wins) and executes upserts in
+   * batched Prisma transactions to cut DB round-trips from N to ceil(N / 50).
    */
   protected async upsertEntries(entries: RawTimeEntry[]): Promise<number> {
-    let count = 0;
     console.log(`[${this.providerName} DB] Processing ${entries.length} entries...`);
+    if (entries.length === 0) {
+      console.log(`[${this.providerName} DB] Upserted 0 entries.`);
+      return 0;
+    }
 
+    // Deduplicate within the batch so concurrent upserts inside a transaction
+    // never collide on the (source, externalId) unique constraint.
+    const uniqueByExternalId = new Map<string, RawTimeEntry>();
     for (const entry of entries) {
-      await this.prisma.timeEntry.upsert({
+      uniqueByExternalId.set(entry.externalId, entry);
+    }
+    const dedupedEntries = Array.from(uniqueByExternalId.values());
+
+    const buildUpsert = (entry: RawTimeEntry) =>
+      this.prisma.timeEntry.upsert({
         where: {
           source_externalId: {
             source: this.providerName,
@@ -110,9 +123,20 @@ export abstract class BaseTimeProvider implements TimeProvider {
           description: entry.description || null
         }
       });
-      count++;
+
+    const BATCH_SIZE = 50;
+    if (typeof this.prisma.$transaction === 'function') {
+      for (let i = 0; i < dedupedEntries.length; i += BATCH_SIZE) {
+        const chunk = dedupedEntries.slice(i, i + BATCH_SIZE);
+        await this.prisma.$transaction(chunk.map(buildUpsert));
+      }
+    } else {
+      for (const entry of dedupedEntries) {
+        await buildUpsert(entry);
+      }
     }
 
+    const count = entries.length;
     console.log(`[${this.providerName} DB] Upserted ${count} entries.`);
     return count;
   }

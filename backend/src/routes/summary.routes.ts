@@ -2,51 +2,55 @@ import { FastifyPluginAsync } from 'fastify';
 import { PrismaClient } from '@prisma/client';
 import { startOfDay, endOfDay, startOfWeek, endOfWeek, format, eachDayOfInterval } from 'date-fns';
 import { ProviderFactory } from '../providers/provider.factory';
-
-const prisma = new PrismaClient();
+import { prisma as defaultPrisma } from '../lib/prisma';
 
 /**
  * Summary routes for CLI consumption
  * Provides aggregated time data for today, week, and sync operations
  */
-const summaryRoutes: FastifyPluginAsync = async (fastify) => {
+const summaryRoutes: FastifyPluginAsync<{ prisma?: PrismaClient }> = async (fastify, options = {}) => {
+  const prisma = options.prisma ?? defaultPrisma;
+
   /**
    * GET /api/entries/summary/today
-   * Returns today's total hours and breakdown by source
+   * Returns today's total hours and breakdown by source (DB-level groupBy)
    */
-  fastify.get('/entries/summary/today', async (request, reply) => {
+  fastify.get('/entries/summary/today', async () => {
     const now = new Date();
     const dayStart = startOfDay(now);
     const dayEnd = endOfDay(now);
 
-    // Get all entries for today
-    const entries = await prisma.timeEntry.findMany({
+    const grouped = await prisma.timeEntry.groupBy({
+      by: ['source'],
       where: {
         date: {
           gte: dayStart,
           lte: dayEnd,
         },
       },
-      select: {
+      _sum: {
         duration: true,
-        source: true,
+      },
+      _count: {
+        _all: true,
       },
     });
 
-    // Calculate total hours
-    const totalHours = entries.reduce((sum, entry) => sum + entry.duration, 0);
-
-    // Calculate breakdown by source
+    let totalHours = 0;
+    let entryCount = 0;
     const bySource: Record<string, number> = {};
-    entries.forEach((entry) => {
-      bySource[entry.source] = (bySource[entry.source] || 0) + entry.duration;
-    });
+    for (const row of grouped) {
+      const hours = row._sum.duration || 0;
+      bySource[row.source] = hours;
+      totalHours += hours;
+      entryCount += row._count._all;
+    }
 
     return {
       date: format(now, 'yyyy-MM-dd'),
       totalHours: Math.round(totalHours * 100) / 100, // Round to 2 decimals
       bySource,
-      entryCount: entries.length,
+      entryCount,
     };
   });
 

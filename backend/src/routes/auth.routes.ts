@@ -10,9 +10,10 @@ declare module '@fastify/secure-session' {
   }
 }
 
-// Compared against when the username is wrong, so unknown-user and
-// wrong-password attempts take the same time (no username timing oracle)
-const DUMMY_HASH = bcrypt.hashSync('timing-equalizer', 12);
+// Precomputed cost-12 bcrypt hash compared against when the username is wrong,
+// so unknown-user and wrong-password attempts take the same time without
+// blocking server startup with synchronous bcrypt.hashSync (~300ms).
+const DUMMY_HASH = '$2b$12$zP73DoUEJTbwE.K/8jLeaOBNCrOxgbKzd9L46.glhIh.nMee9Rbia';
 
 /**
  * Authentication routes

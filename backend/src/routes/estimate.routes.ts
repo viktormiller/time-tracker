@@ -1,11 +1,15 @@
 import { FastifyInstance } from 'fastify';
 import { PrismaClient } from '@prisma/client';
 import { createEstimateSchema, updateEstimateSchema } from '../schemas/estimate.schema';
+import { prisma as defaultPrisma } from '../lib/prisma';
 
-const prisma = new PrismaClient();
+export async function estimateRoutes(
+  fastify: FastifyInstance,
+  options: { prisma?: PrismaClient } = {}
+) {
+  const prisma = options.prisma ?? defaultPrisma;
 
-export async function estimateRoutes(fastify: FastifyInstance) {
-  // Get all estimates with actual hours
+  // Get all estimates with actual hours (2 queries total instead of 1 + N)
   fastify.get('/estimates', async (request, reply) => {
     try {
       const estimates = await prisma.projectEstimate.findMany({
@@ -17,44 +21,57 @@ export async function estimateRoutes(fastify: FastifyInstance) {
         },
       });
 
-      // Calculate actual hours for each estimate
-      const estimatesWithActual = await Promise.all(
-        estimates.map(async (estimate) => {
-          const projectNames = estimate.projects.map((p) => p.projectName);
-
-          const result = await prisma.timeEntry.aggregate({
-            where: {
-              project: {
-                in: projectNames,
-              },
-            },
-            _sum: {
-              duration: true,
-            },
-          });
-
-          const actualHours = result._sum.duration || 0;
-          const percentage = estimate.estimatedHours > 0
-            ? (actualHours / estimate.estimatedHours) * 100
-            : 0;
-
-          let status: 'green' | 'yellow' | 'red';
-          if (percentage < 75) {
-            status = 'green';
-          } else if (percentage < 100) {
-            status = 'yellow';
-          } else {
-            status = 'red';
-          }
-
-          return {
-            ...estimate,
-            actualHours,
-            percentage,
-            status,
-          };
-        })
+      // Collect all distinct project names referenced by any estimate
+      const allProjectNames = Array.from(
+        new Set(estimates.flatMap((e) => e.projects.map((p) => p.projectName)))
       );
+
+      // Single grouped aggregation across all referenced projects
+      const hoursByProject = new Map<string, number>();
+      if (allProjectNames.length > 0) {
+        const grouped = await prisma.timeEntry.groupBy({
+          by: ['project'],
+          where: {
+            project: {
+              in: allProjectNames,
+            },
+          },
+          _sum: {
+            duration: true,
+          },
+        });
+        for (const row of grouped) {
+          if (row.project !== null) {
+            hoursByProject.set(row.project, row._sum.duration || 0);
+          }
+        }
+      }
+
+      const estimatesWithActual = estimates.map((estimate) => {
+        const actualHours = estimate.projects.reduce(
+          (sum, p) => sum + (hoursByProject.get(p.projectName) || 0),
+          0
+        );
+        const percentage = estimate.estimatedHours > 0
+          ? (actualHours / estimate.estimatedHours) * 100
+          : 0;
+
+        let status: 'green' | 'yellow' | 'red';
+        if (percentage < 75) {
+          status = 'green';
+        } else if (percentage < 100) {
+          status = 'yellow';
+        } else {
+          status = 'red';
+        }
+
+        return {
+          ...estimate,
+          actualHours,
+          percentage,
+          status,
+        };
+      });
 
       return estimatesWithActual;
     } catch (error) {
@@ -105,7 +122,7 @@ export async function estimateRoutes(fastify: FastifyInstance) {
       // Use transaction to update estimate and replace project links
       const estimate = await prisma.$transaction(async (tx) => {
         // Update basic fields
-        const updated = await tx.projectEstimate.update({
+        await tx.projectEstimate.update({
           where: { id },
           data: {
             clientName: data.clientName,
@@ -167,45 +184,32 @@ export async function estimateRoutes(fastify: FastifyInstance) {
     }
   });
 
-  // Get unique project names with context
+  // Get unique project names with context (1 groupBy query instead of 1 + N)
   fastify.get('/projects/unique', async (request, reply) => {
     try {
-      // Get distinct projects
-      const projects = await prisma.timeEntry.findMany({
+      const grouped = await prisma.timeEntry.groupBy({
+        by: ['project'],
         where: {
           project: {
             not: null,
           },
         },
-        distinct: ['project'],
-        select: {
-          project: true,
+        _sum: {
+          duration: true,
         },
+        _count: true,
         orderBy: {
           project: 'asc',
         },
       });
 
-      // For each project, get total hours and entry count
-      const projectsWithContext = await Promise.all(
-        projects
-          .filter((p): p is { project: string } => p.project !== null)
-          .map(async (p) => {
-            const stats = await prisma.timeEntry.aggregate({
-              where: { project: p.project },
-              _sum: { duration: true },
-              _count: true,
-            });
-
-            return {
-              name: p.project,
-              totalHours: stats._sum.duration || 0,
-              entryCount: stats._count,
-            };
-          })
-      );
-
-      return projectsWithContext;
+      return grouped
+        .filter((row): row is typeof row & { project: string } => row.project !== null)
+        .map((row) => ({
+          name: row.project,
+          totalHours: row._sum.duration || 0,
+          entryCount: row._count,
+        }));
     } catch (error) {
       fastify.log.error(error);
       reply.status(500).send({ error: 'Failed to fetch projects' });

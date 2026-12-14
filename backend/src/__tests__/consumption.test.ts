@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { proRateMonthly, proRateDaily, priceAt, shiftDayKey } from '../utils/consumption';
+import {
+  proRateMonthly,
+  proRateDaily,
+  priceAt,
+  shiftDayKey,
+  computeConsumptionSummary,
+  CO2_FACTORS_KG_PER_UNIT,
+} from '../utils/consumption';
 
 const d = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
 
@@ -106,5 +113,96 @@ describe('shiftDayKey', () => {
     expect(shiftDayKey('2026-01-01', -1)).toBe('2025-12-31');
     expect(shiftDayKey('2026-03-01', -1)).toBe('2026-02-28'); // 2026 is not a leap year
     expect(shiftDayKey('2026-07-06', -364)).toBe('2025-07-07');
+  });
+});
+
+describe('computeConsumptionSummary equivalence', () => {
+  it('matches naive day-by-day proRateDaily + priceAt across multiple meters, leap years, unsorted prices and partial price coverage', () => {
+    const meters = [
+      {
+        readings: [
+          { readingDate: d('2024-01-15'), value: 1000 },
+          { readingDate: d('2024-03-10'), value: 1350 }, // crosses leap day 2024-02-29
+          { readingDate: d('2025-06-20'), value: 2900 },
+          { readingDate: d('2026-05-01'), value: 4400 },
+          { readingDate: d('2026-12-14'), value: 5600 },
+        ],
+        // Unsorted + duplicate validFrom date (later entry must win)
+        prices: [
+          { pricePerUnit: 0.42, validFrom: d('2026-01-01') },
+          { pricePerUnit: 0.30, validFrom: d('2024-06-01') },
+          { pricePerUnit: 0.35, validFrom: d('2025-01-01') },
+          { pricePerUnit: 0.38, validFrom: d('2025-01-01') },
+        ],
+      },
+      {
+        // Second meter without any prices -> tests partial pricedConsumption tracking
+        readings: [
+          { readingDate: d('2025-01-01'), value: 0 },
+          { readingDate: d('2026-12-14'), value: 1000 },
+        ],
+        prices: [],
+      },
+    ];
+
+    const today = '2026-12-14';
+    const optimized = computeConsumptionSummary(meters, 'STROM', today);
+
+    // Naive day-by-day reference
+    const days = new Map<string, { consumption: number; cost: number; pricedConsumption: number }>();
+    for (const meter of meters) {
+      const daily = proRateDaily(meter.readings);
+      for (const [day, consumption] of daily) {
+        const price = priceAt(meter.prices, day);
+        const agg = days.get(day) ?? { consumption: 0, cost: 0, pricedConsumption: 0 };
+        agg.consumption += consumption;
+        if (price !== null) {
+          agg.cost += consumption * price;
+          agg.pricedConsumption += consumption;
+        }
+        days.set(day, agg);
+      }
+    }
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const co2Factor = CO2_FACTORS_KG_PER_UNIT.STROM;
+    const sumPeriod = (from: string, to: string) => {
+      let consumption = 0;
+      let cost = 0;
+      let pricedConsumption = 0;
+      for (const [day, agg] of days) {
+        if (day >= from && day <= to) {
+          consumption += agg.consumption;
+          cost += agg.cost;
+          pricedConsumption += agg.pricedConsumption;
+        }
+      }
+      return {
+        consumption: round2(consumption),
+        cost: pricedConsumption > 0 ? round2(cost) : null,
+        pricedConsumption: round2(pricedConsumption),
+        co2Kg: round2(consumption * co2Factor),
+      };
+    };
+
+    expect(optimized.unit).toBe('kWh');
+    expect(optimized.hasPrices).toBe(true);
+    expect(optimized.asOf).toBe(today);
+    expect(optimized.periods.currentYear).toEqual(sumPeriod('2026-01-01', today));
+    expect(optimized.periods.previousYearSamePeriod).toEqual(sumPeriod('2025-01-01', '2025-12-14'));
+    expect(optimized.periods.previousYearTotal).toEqual(sumPeriod('2025-01-01', '2025-12-31'));
+    expect(optimized.periods.rolling12m).toEqual(sumPeriod(shiftDayKey(today, -364), today));
+    expect(optimized.periods.priorRolling12m).toEqual(
+      sumPeriod(shiftDayKey(today, -729), shiftDayKey(today, -365))
+    );
+  });
+
+  it('proRateMonthly matches leap-year February 2024 (29 days)', () => {
+    const map = proRateMonthly([
+      { readingDate: d('2024-01-30'), value: 0 },
+      { readingDate: d('2024-03-02'), value: 320 }, // 2 days Jan + 29 days Feb + 1 day Mar = 32 days -> 10/day
+    ]);
+    expect(map.get('2024-0')).toBeCloseTo(20);
+    expect(map.get('2024-1')).toBeCloseTo(290);
+    expect(map.get('2024-2')).toBeCloseTo(10);
   });
 });

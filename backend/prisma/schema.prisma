@@ -25,6 +25,8 @@ model TimeEntry {
   // Ein Eintrag ist eindeutig durch seine Quelle und seine externe ID.
   @@unique([source, externalId])
   @@index([date])
+  @@index([project])
+  @@index([source, createdAt])
 }
 
 // Cache for resolved Jira issue metadata. The Tempo v4 API only returns

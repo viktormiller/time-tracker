@@ -2,6 +2,8 @@ package api
 
 import (
 	"fmt"
+	"net/http"
+	"time"
 
 	"github.com/go-resty/resty/v2"
 	"github.com/vmiller/timetracker-cli/internal/config"
@@ -17,6 +19,7 @@ type Client struct {
 func NewClient(cfg *config.Config) *Client {
 	client := resty.New()
 	client.SetBaseURL(cfg.APIURL)
+	client.SetTimeout(30 * time.Second)
 
 	// Set access token if available
 	if cfg.AccessToken != "" {
@@ -47,11 +50,10 @@ func (c *Client) RefreshTokenIfNeeded() error {
 	return nil
 }
 
-// Get performs a GET request with automatic token refresh
+// Get performs a GET request with automatic 401 token refresh and single retry
 func (c *Client) Get(endpoint string, result interface{}) error {
-	// Try to refresh token if needed
 	if err := c.RefreshTokenIfNeeded(); err != nil {
-		// If refresh fails, continue anyway (user might need to login)
+		// If pre-refresh fails, continue anyway (user might need to login)
 	}
 
 	resp, err := c.resty.R().
@@ -62,6 +64,17 @@ func (c *Client) Get(endpoint string, result interface{}) error {
 		return fmt.Errorf("request failed: %w", err)
 	}
 
+	if resp.StatusCode() == http.StatusUnauthorized && c.config.RefreshToken != "" {
+		if refreshErr := c.RefreshToken(); refreshErr == nil {
+			resp, err = c.resty.R().
+				SetResult(result).
+				Get(endpoint)
+			if err != nil {
+				return fmt.Errorf("request failed: %w", err)
+			}
+		}
+	}
+
 	if resp.IsError() {
 		return fmt.Errorf("API error: %s - %s", resp.Status(), resp.String())
 	}
@@ -69,30 +82,39 @@ func (c *Client) Get(endpoint string, result interface{}) error {
 	return nil
 }
 
-// Post performs a POST request with automatic token refresh
+// Post performs a POST request with automatic 401 token refresh and single retry
 func (c *Client) Post(endpoint string, body interface{}, result interface{}) error {
-	// Try to refresh token if needed (but not for auth endpoints)
-	if endpoint != "/api/auth/cli-login" && endpoint != "/api/auth/cli-refresh" {
+	isAuthEndpoint := endpoint == "/api/auth/cli-login" || endpoint == "/api/auth/cli-refresh"
+	if !isAuthEndpoint {
 		if err := c.RefreshTokenIfNeeded(); err != nil {
-			// If refresh fails, continue anyway (user might need to login)
+			// If pre-refresh fails, continue anyway (user might need to login)
 		}
 	}
 
-	req := c.resty.R()
-
-	if body != nil {
-		req.SetHeader("Content-Type", "application/json")
-		req.SetBody(body)
+	doPost := func() (*resty.Response, error) {
+		req := c.resty.R()
+		if body != nil {
+			req.SetHeader("Content-Type", "application/json")
+			req.SetBody(body)
+		}
+		if result != nil {
+			req.SetResult(result)
+		}
+		return req.Post(endpoint)
 	}
 
-	if result != nil {
-		req.SetResult(result)
-	}
-
-	resp, err := req.Post(endpoint)
-
+	resp, err := doPost()
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
+	}
+
+	if !isAuthEndpoint && resp.StatusCode() == http.StatusUnauthorized && c.config.RefreshToken != "" {
+		if refreshErr := c.RefreshToken(); refreshErr == nil {
+			resp, err = doPost()
+			if err != nil {
+				return fmt.Errorf("request failed: %w", err)
+			}
+		}
 	}
 
 	if resp.IsError() {

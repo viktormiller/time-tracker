@@ -18,7 +18,8 @@ interface DateRange {
 /**
  * Escapes HTML special characters to prevent XSS
  */
-function escapeHtml(text: string): string {
+function escapeHtml(text: string | null | undefined): string {
+  if (!text) return '';
   const map: Record<string, string> = {
     '&': '&amp;',
     '<': '&lt;',
@@ -252,7 +253,9 @@ export async function generatePDF(
 
     const html = generateReportHTML(entries, dateRange, totalHours);
 
-    await page.setContent(html, { waitUntil: 'networkidle2' });
+    // HTML is 100% self-contained with no external network assets; avoid
+    // networkidle2's mandatory 500ms idle wait.
+    await page.setContent(html, { waitUntil: 'domcontentloaded' });
 
     const pdf = await page.pdf({
       format: 'A4',

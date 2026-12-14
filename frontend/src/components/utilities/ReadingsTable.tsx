@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { MoreVertical, Edit2, Trash2, ChevronUp, ChevronDown, Camera } from 'lucide-react';
 import { PhotoLightbox } from './PhotoLightbox';
@@ -24,6 +24,23 @@ interface ReadingsTableProps {
 
 type SortField = 'readingDate' | 'value' | 'consumption';
 type SortDirection = 'asc' | 'desc';
+
+function SortIndicator({
+  field,
+  sortField,
+  sortDirection,
+}: {
+  field: SortField;
+  sortField: SortField;
+  sortDirection: SortDirection;
+}) {
+  if (sortField !== field) return null;
+  return sortDirection === 'asc' ? (
+    <ChevronUp size={16} className="inline ml-1" />
+  ) : (
+    <ChevronDown size={16} className="inline ml-1" />
+  );
+}
 
 export function ReadingsTable({ readings, loading, onEdit, onDelete }: ReadingsTableProps) {
   const [sortField, setSortField] = useState<SortField>('readingDate');
@@ -70,21 +87,25 @@ export function ReadingsTable({ readings, loading, onEdit, onDelete }: ReadingsT
     }
   };
 
-  const sortedReadings = [...readings].sort((a, b) => {
-    let comparison = 0;
+  const sortedReadings = useMemo(
+    () =>
+      [...readings].sort((a, b) => {
+        let comparison = 0;
 
-    if (sortField === 'readingDate') {
-      comparison = new Date(a.readingDate).getTime() - new Date(b.readingDate).getTime();
-    } else if (sortField === 'value') {
-      comparison = a.value - b.value;
-    } else if (sortField === 'consumption') {
-      const aConsumption = a.consumption ?? -Infinity;
-      const bConsumption = b.consumption ?? -Infinity;
-      comparison = aConsumption - bConsumption;
-    }
+        if (sortField === 'readingDate') {
+          comparison = Date.parse(a.readingDate) - Date.parse(b.readingDate);
+        } else if (sortField === 'value') {
+          comparison = a.value - b.value;
+        } else if (sortField === 'consumption') {
+          const aConsumption = a.consumption ?? -Infinity;
+          const bConsumption = b.consumption ?? -Infinity;
+          comparison = aConsumption - bConsumption;
+        }
 
-    return sortDirection === 'asc' ? comparison : -comparison;
-  });
+        return sortDirection === 'asc' ? comparison : -comparison;
+      }),
+    [readings, sortField, sortDirection]
+  );
 
   const formatValue = (value: number, unit: string) => {
     return `${value.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${unit}`;
@@ -95,15 +116,6 @@ export function ReadingsTable({ readings, loading, onEdit, onDelete }: ReadingsT
       onDelete(reading.id);
     }
     setOpenMenu(null);
-  };
-
-  const SortIndicator = ({ field }: { field: SortField }) => {
-    if (sortField !== field) return null;
-    return sortDirection === 'asc' ? (
-      <ChevronUp size={16} className="inline ml-1" />
-    ) : (
-      <ChevronDown size={16} className="inline ml-1" />
-    );
   };
 
   if (loading) {
@@ -216,6 +228,8 @@ export function ReadingsTable({ readings, loading, onEdit, onDelete }: ReadingsT
                     <img
                       src={reading.photoPath}
                       alt="Zählerstand"
+                      loading="lazy"
+                      decoding="async"
                       className="w-12 h-12 object-cover rounded"
                     />
                   </button>
@@ -253,21 +267,21 @@ export function ReadingsTable({ readings, loading, onEdit, onDelete }: ReadingsT
               className="px-4 py-3 text-left text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-800 transition"
             >
               Datum
-              <SortIndicator field="readingDate" />
+              <SortIndicator field="readingDate" sortField={sortField} sortDirection={sortDirection} />
             </th>
             <th
               onClick={() => handleSort('value')}
               className="px-4 py-3 text-left text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-800 transition"
             >
               Zählerstand
-              <SortIndicator field="value" />
+              <SortIndicator field="value" sortField={sortField} sortDirection={sortDirection} />
             </th>
             <th
               onClick={() => handleSort('consumption')}
               className="px-4 py-3 text-left text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-800 transition"
             >
               Verbrauch
-              <SortIndicator field="consumption" />
+              <SortIndicator field="consumption" sortField={sortField} sortDirection={sortDirection} />
             </th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 dark:text-gray-400 uppercase tracking-wider">
               Notizen
@@ -321,6 +335,8 @@ export function ReadingsTable({ readings, loading, onEdit, onDelete }: ReadingsT
                     <img
                       src={reading.photoPath}
                       alt="Zählerstand"
+                      loading="lazy"
+                      decoding="async"
                       className="w-10 h-10 object-cover rounded"
                     />
                   </button>

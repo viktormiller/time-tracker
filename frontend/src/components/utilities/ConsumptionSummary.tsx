@@ -83,12 +83,20 @@ export function ConsumptionSummary({ meterType, propertyId, refreshKey, onManage
   const [summary, setSummary] = useState<SummaryResponse | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const params = new URLSearchParams({ type: meterType });
     if (propertyId) params.set('propertyId', propertyId);
     axios
       .get<SummaryResponse>(`/api/utilities/consumption/summary?${params.toString()}`)
-      .then((res) => setSummary(res.data))
-      .catch(() => setSummary(null));
+      .then((res) => {
+        if (!cancelled) setSummary(res.data);
+      })
+      .catch(() => {
+        if (!cancelled) setSummary(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [meterType, propertyId, refreshKey]);
 
   if (!summary) return null;

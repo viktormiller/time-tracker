@@ -119,8 +119,8 @@ export function BulkImportForm({ meterId, meterName, onClose, onSave }: BulkImpo
       } else {
         toast.warning('Keine neuen Ablesungen importiert (alle bereits vorhanden)');
       }
-    } catch (err: any) {
-      if (err.response?.status === 400 && err.response?.data?.message) {
+    } catch (err: unknown) {
+      if (axios.isAxiosError(err) && err.response?.status === 400 && err.response?.data?.message) {
         toast.error(err.response.data.message);
       } else {
         toast.error('Fehler beim Import');

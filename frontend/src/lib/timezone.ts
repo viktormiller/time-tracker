@@ -54,11 +54,11 @@ export function getBrowserTimezone(): string {
  */
 export function formatInTimezone(
   _dateString: string,
-  formatStr: string,
-  _locale?: any
+  formatStr: string
 ): string {
   // This function will be imported where date-fns and date-fns-tz are available
   // It's a simple wrapper that needs to be called from components
   // Actual implementation is in the component using toZonedTime from date-fns-tz
+  void _dateString;
   return formatStr; // Placeholder - actual implementation in component
 }

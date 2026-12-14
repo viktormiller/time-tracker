@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import axios from 'axios';
 import { useAuth } from '../lib/auth';
 import { LogIn, Loader2 } from 'lucide-react';
 
@@ -18,10 +19,13 @@ export default function LoginForm() {
     try {
       await login(username, password);
       // Success - AuthProvider will update state and App will show dashboard
-    } catch (err: any) {
+    } catch (err: unknown) {
       // Extract error message
-      const errorMessage =
-        err.response?.data?.error || err.message || 'Login failed';
+      const errorMessage = axios.isAxiosError(err)
+        ? err.response?.data?.error || err.message || 'Login failed'
+        : err instanceof Error
+          ? err.message
+          : 'Login failed';
       setError(errorMessage);
     } finally {
       setLoading(false);

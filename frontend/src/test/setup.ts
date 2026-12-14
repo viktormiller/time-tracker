@@ -12,4 +12,4 @@ const localStorageMock = {
   key: vi.fn((index: number) => Array.from(storage.keys())[index] || null),
 };
 
-global.localStorage = localStorageMock as any;
+global.localStorage = localStorageMock as unknown as Storage;

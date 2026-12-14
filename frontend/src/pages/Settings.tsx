@@ -25,15 +25,15 @@ export function Settings({ onBack, toggleSidebar, onLimitsChanged }: SettingsPro
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Hour limits state
-  const [dailyLimitInput, setDailyLimitInput] = useState<string>('');
-  const [weeklyLimitInput, setWeeklyLimitInput] = useState<string>('');
-
-  useEffect(() => {
+  // Hour limits state (lazy init avoids cascading setState-in-effect render)
+  const [dailyLimitInput, setDailyLimitInput] = useState<string>(() => {
     const limits = getHourLimits();
-    setDailyLimitInput(limits.dailyLimit !== null ? String(limits.dailyLimit) : '');
-    setWeeklyLimitInput(limits.weeklyLimit !== null ? String(limits.weeklyLimit) : '');
-  }, []);
+    return limits.dailyLimit !== null ? String(limits.dailyLimit) : '';
+  });
+  const [weeklyLimitInput, setWeeklyLimitInput] = useState<string>(() => {
+    const limits = getHourLimits();
+    return limits.weeklyLimit !== null ? String(limits.weeklyLimit) : '';
+  });
 
   const handleSaveLimits = () => {
     setHourLimits({
@@ -61,19 +61,33 @@ export function Settings({ onBack, toggleSidebar, onLimitsChanged }: SettingsPro
     }
   };
 
-  const getProviderColor = (name: string) => {
-    switch (name) {
-      case 'TOGGL':
-        return 'pink';
-      case 'TEMPO':
-        return 'blue';
-      case 'CLOCKIFY':
-        return 'emerald';
-      case 'MANUAL':
-        return 'purple';
-      default:
-        return 'gray';
-    }
+  // Static Tailwind class map so JIT never purges provider accent styles
+  const PROVIDER_STYLES: Record<string, { card: string; title: string; icon: string }> = {
+    TOGGL: {
+      card: 'border-pink-200 dark:border-pink-800 bg-pink-50 dark:bg-pink-900/20',
+      title: 'text-pink-700 dark:text-pink-300',
+      icon: 'text-pink-600 dark:text-pink-400',
+    },
+    TEMPO: {
+      card: 'border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20',
+      title: 'text-blue-700 dark:text-blue-300',
+      icon: 'text-blue-600 dark:text-blue-400',
+    },
+    CLOCKIFY: {
+      card: 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20',
+      title: 'text-emerald-700 dark:text-emerald-300',
+      icon: 'text-emerald-600 dark:text-emerald-400',
+    },
+    MANUAL: {
+      card: 'border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-900/20',
+      title: 'text-purple-700 dark:text-purple-300',
+      icon: 'text-purple-600 dark:text-purple-400',
+    },
+  };
+  const DEFAULT_PROVIDER_STYLE = {
+    card: 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800',
+    title: 'text-gray-700 dark:text-gray-300',
+    icon: 'text-gray-600 dark:text-gray-400',
   };
 
   return (
@@ -181,13 +195,13 @@ export function Settings({ onBack, toggleSidebar, onLimitsChanged }: SettingsPro
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {providers.map((provider) => {
-                const color = getProviderColor(provider.name);
+                const style = PROVIDER_STYLES[provider.name] ?? DEFAULT_PROVIDER_STYLE;
                 return (
                   <div
                     key={provider.name}
                     className={`p-5 rounded-lg border-2 ${
                       provider.configured
-                        ? `border-${color}-200 dark:border-${color}-800 bg-${color}-50 dark:bg-${color}-900/20`
+                        ? style.card
                         : 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800'
                     }`}
                   >
@@ -195,13 +209,13 @@ export function Settings({ onBack, toggleSidebar, onLimitsChanged }: SettingsPro
                     <div className="flex items-center justify-between mb-4">
                       <h3 className={`text-lg font-bold ${
                         provider.configured
-                          ? `text-${color}-700 dark:text-${color}-300`
+                          ? style.title
                           : 'text-gray-600 dark:text-gray-400'
                       }`}>
                         {provider.name}
                       </h3>
                       {provider.configured ? (
-                        <CheckCircle size={20} className={`text-${color}-600 dark:text-${color}-400`} />
+                        <CheckCircle size={20} className={style.icon} />
                       ) : (
                         <XCircle size={20} className="text-gray-400 dark:text-gray-500" />
                       )}

@@ -71,9 +71,9 @@ Use --force to force a full refresh instead of incremental sync.`,
 
 		// Display results
 		if syncResp.Success {
-			fmt.Println("✓ Sync completed successfully!\n")
+			fmt.Print("✓ Sync completed successfully!\n\n")
 		} else {
-			fmt.Println("⚠️  Sync completed with errors\n")
+			fmt.Print("⚠️  Sync completed with errors\n\n")
 		}
 
 		fmt.Printf("📥 Imported: %d entries\n", syncResp.TotalImported)
