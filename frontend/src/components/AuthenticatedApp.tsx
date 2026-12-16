@@ -58,6 +58,9 @@ import { de } from 'date-fns/locale/de';
 import type { DateRange } from './DateRangeCalendar';
 
 import { TimezoneSelector } from './TimezoneSelector';
+import { MeasurementDetails, MeasurementStatus } from './MeasurementDetails';
+import { useMeasurementFeed } from '../hooks/useMeasurementFeed';
+import { summarizeDays, unbookedMeasurements } from '../lib/measurements';
 import { ProjectCell } from './ProjectCell';
 import { getTimezone, setTimezone } from '../lib/timezone';
 import { getExcludedSources, setExcludedSources } from '../lib/source-filter';
@@ -164,7 +167,9 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   }, []);
 
   // --- STATE ---
-  const [measurements, setMeasurements] = useState(false);
+  const [view, setView] = useState<'Übersicht' | 'Buchungen' | 'VTT-Messungen'>('Übersicht');
+  const overview = view === 'Übersicht';
+  const measurements = view === 'VTT-Messungen';
   const [entries, setEntries] = useState<ParsedTimeEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -486,6 +491,11 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
     [datePreset]
   );
 
+  const includeVtt = overview && !excludedSources.includes('DESKTOP');
+  const sync = useMeasurementFeed(timezone, includeVtt && currentView === 'dashboard');
+  const unbooked = useMemo(() => unbookedMeasurements(sync.feed?.rows ?? [], entries),
+    [sync.feed?.rows, entries]);
+
   // --- SINGLE-PASS OPTIMIZED DASHBOARD METRICS ---
   const {
     filteredEntries,
@@ -493,8 +503,9 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
     aggregatedData,
     chartData,
     averageWindow,
-    hoursToday,
-    hoursThisWeek,
+    hoursToday: bookedToday,
+    hoursThisWeek: bookedWeek,
+    measured,
     dailyComparisonData,
     weeklyComparisonData,
   } = useMemo(
@@ -505,11 +516,23 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
         datePreset,
         excludedSources,
         filterProject,
-        timezone
+        timezone,
+        new Date(),
+        unbooked.rows
       ),
-    [entries, dateRange, datePreset, excludedSources, filterProject, timezone]
+    [entries, dateRange, datePreset, excludedSources, filterProject, timezone, unbooked.rows]
   );
 
+  const summaries = useMemo(() => summarizeDays(measured.rows), [measured.rows]);
+  const hoursToday = bookedToday + measured.today;
+  const hoursThisWeek = bookedWeek + measured.week;
+  const breakdown = (booked: number, extra: number) => includeVtt && extra > 0
+    ? `${booked.toFixed(2)} h gebucht · ${extra.toFixed(2)} h gemessen` : undefined;
+  const projectOptions = useMemo(() => {
+    const projects = new Set(entries.map(e => e.project).filter(Boolean));
+    for (const row of unbooked.rows) projects.add(row.project);
+    return Array.from(projects).sort();
+  }, [entries, unbooked.rows]);
   const showChartValues = chartValuesVisibility ?? chartData.length <= 31;
 
   // Table Data (pre-parsed sort + O(1) day match)
@@ -535,8 +558,8 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   );
 
   const sourcePercentages = useMemo(
-    () => calculateSourcePercentages(filteredEntries),
-    [filteredEntries]
+    () => calculateSourcePercentages([...filteredEntries, { source: 'DESKTOP', duration: measured.total }]),
+    [filteredEntries, measured.total]
   );
 
   const selectable = useMemo(() => tableEntries.filter(e => !isLockedSource(e.source)), [tableEntries]);
@@ -1138,11 +1161,11 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
 
               {/* CONTROLS */}
               <div className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex flex-wrap items-center gap-4">
-                <div role="group" aria-label="Datenansicht" className="inline-flex rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 p-1">
-                  {['Buchungen', 'VTT-Messungen'].map((label, index) => (
-                    <button type="button" key={label} aria-pressed={measurements === (index === 1)}
-                      className="rounded-md px-3 py-2 text-sm font-medium text-gray-600 dark:text-gray-300 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-800 dark:aria-pressed:bg-indigo-500/30 dark:aria-pressed:text-indigo-100"
-                      onClick={() => { setMeasurements(index === 1); setSelectedEntries(new Set()); }}>
+                <div role="group" aria-label="Datenansicht" className="inline-flex max-w-full flex-wrap rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 p-1">
+                  {(['Übersicht', 'Buchungen', 'VTT-Messungen'] as const).map(label => (
+                    <button type="button" key={label} aria-pressed={view === label}
+                      className="rounded-md px-2 py-2 text-xs sm:px-3 sm:text-sm font-medium text-gray-600 dark:text-gray-300 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-800 dark:aria-pressed:bg-indigo-500/30 dark:aria-pressed:text-indigo-100"
+                      onClick={() => { if (view !== label) { setView(label); setSelectedDay(null); setSelectedEntries(new Set()); } }}>
                       {label}
                     </button>
                   ))}
@@ -1168,7 +1191,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                 <ProjectFilter
                   value={filterProject}
                   onChange={handleFilterProjectChange}
-                  projects={uniqueProjects}
+                  projects={projectOptions}
                 />
                 {(excludedSources.length > 0 || filterProject !== 'ALL' || datePreset !== 'MONTH') && (
                   <button
@@ -1182,6 +1205,14 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                   >
                     <XCircle size={16} /> Reset
                   </button>
+                )}
+                {includeVtt && (
+                  <div className="w-full border-t border-gray-100 pt-2 dark:border-gray-700">
+                    <MeasurementStatus sync={sync} timezone={timezone} />
+                    {unbooked.ambiguous.size > 0 && <p role="alert" className="mt-2 text-sm text-amber-800 dark:text-amber-300">
+                      Teilbuchung nicht eindeutig zuzuordnen. Die betroffenen Messungen sind nur unter „VTT-Messungen“ sichtbar.
+                    </p>}
+                  </div>
                 )}
                 </>}
               </div>
@@ -1199,8 +1230,9 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                 <Card
                   title="Stunden Heute"
                   value={hoursToday.toFixed(2)}
+                  detail={breakdown(bookedToday, measured.today)}
                   unit="h"
-                  color="text-indigo-600"
+                  color="text-indigo-600 dark:text-indigo-300"
                   target={hourLimits.dailyLimit ? hourLimits.dailyLimit.toFixed(2) : undefined}
                   targetColor={
                     hourLimits.dailyLimit
@@ -1226,13 +1258,15 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                 />
                 <Card
                   title="Summe im Zeitraum"
-                  value={totalHoursFiltered.toFixed(2)}
+                  value={(totalHoursFiltered + measured.total).toFixed(2)}
+                  detail={breakdown(totalHoursFiltered, measured.total)}
                   unit="h"
                   color="text-gray-900 dark:text-gray-100"
                 />
                 <Card
                   title="Einträge"
-                  value={filteredEntries.length.toString()}
+                  value={String(filteredEntries.length + measured.rows.length)}
+                  detail={measured.rows.length ? `${filteredEntries.length} gebucht · ${measured.rows.length} gemessen` : undefined}
                   unit="#"
                   color="text-gray-600 dark:text-gray-100"
                 />
@@ -1240,8 +1274,9 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                   <Card
                     title="Stunden Woche"
                     value={hoursThisWeek.toFixed(2)}
+                    detail={breakdown(bookedWeek, measured.week)}
                     unit="h"
-                    color="text-indigo-600"
+                    color="text-indigo-600 dark:text-indigo-300"
                     target={hourLimits.weeklyLimit.toFixed(2)}
                     targetColor={
                       hoursThisWeek >= hourLimits.weeklyLimit
@@ -1277,6 +1312,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                       {showAverage
                         ? `Gleitender Durchschnitt über ${averageWindow} Tage`
                         : 'Tägliche Summen nach Quelle'}
+                      {measured.rows.length > 0 && ' · Buchungen und ungebuchte VTT-Messungen'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-4">
@@ -1355,15 +1391,21 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                 )}
               </div>
 
+              {includeVtt && <MeasurementDetails summaries={summaries} day={selectedDay} timezone={timezone}
+                onClear={() => setSelectedDay(null)} overview />}
+
               {/* TABLE */}
-              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex flex-col h-[600px]">
-                <div className="p-6 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center">
-                  <h3 className="text-lg font-semibold text-gray-800 dark:text-gray-100">
-                    {selectedDay
-                      ? `Details für ${format(parseISO(selectedDay), 'dd.MM.yyyy')}`
-                      : 'Alle Einträge im Zeitraum'}
-                  </h3>
-                  {selectedDay && (
+              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex flex-col max-h-[600px]">
+                <div className="p-6 border-b border-gray-100 dark:border-gray-700 flex flex-wrap gap-2 justify-between items-center">
+                  <div>
+                    <h3 className="text-lg font-semibold text-gray-800 dark:text-gray-100">
+                      {selectedDay
+                        ? (overview ? 'Buchungen am ' : 'Details für ') + format(parseISO(selectedDay), 'dd.MM.yyyy')
+                        : overview ? 'Buchungen im Zeitraum' : 'Alle Einträge im Zeitraum'}
+                    </h3>
+                    {includeVtt && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">CSV und PDF enthalten nur Buchungen.</p>}
+                  </div>
+                  {selectedDay && !summaries.some(s => s.day === selectedDay) && (
                     <button
                       onClick={() => setSelectedDay(null)}
                       className="flex items-center gap-1 px-3 py-1 bg-indigo-50 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-300 rounded-full text-sm font-medium hover:bg-indigo-100 dark:hover:bg-indigo-800 transition"
@@ -1463,7 +1505,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                   </table>
                   {tableEntries.length === 0 && (
                     <div className="p-10 text-center text-gray-400 dark:text-gray-500">
-                      Keine Einträge {selectedDay ? 'an diesem Tag' : 'im gewählten Zeitraum'}.
+                      Keine {overview ? 'Buchungen' : 'Einträge'} {selectedDay ? 'an diesem Tag' : 'im gewählten Zeitraum'}.
                     </div>
                   )}
                 </div>
@@ -2101,6 +2143,7 @@ const Card = memo(function Card({
   color,
   target,
   targetColor,
+  detail,
   badge,
 }: {
   title: string;
@@ -2109,6 +2152,7 @@ const Card = memo(function Card({
   color: string;
   target?: string;
   targetColor?: string;
+  detail?: string;
   badge?: { text: string; color: string; tooltip?: string } | null;
 }) {
   return (
@@ -2135,6 +2179,7 @@ const Card = memo(function Card({
           </span>
         )}
       </div>
+      {detail && <p className="mt-2 text-xs tabular-nums text-cyan-800 dark:text-cyan-200">{detail}</p>}
     </div>
   );
 });

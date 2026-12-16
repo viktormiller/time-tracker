@@ -79,10 +79,12 @@ export const DashboardChart = memo(function DashboardChart({
   ] as const;
   const series = desktopSeries.filter(s => chartData.some(d => d[s.key] > 0));
   const totalHours = chartData.reduce((sum, d) => sum + d.totalHours, 0);
-  const hasBookings = chartData.some(d => d.desktopHours > 0);
+  // Keep every layer of a VTT stack in the same render phase when a poll
+  // adds or removes segments. Mixing animated bars and static ones leaves gaps.
+  const hasDesktop = chartData.some(d => d.desktopHours > 0);
   const visibleSources = useMemo(
-    () => STACK_ORDER.filter((s) => !excludedSources.includes(s) && (s !== 'DESKTOP' || hasBookings)),
-    [excludedSources, hasBookings]
+    () => STACK_ORDER.filter((s) => !excludedSources.includes(s) && (s !== 'DESKTOP' || hasDesktop)),
+    [excludedSources, hasDesktop]
   );
 
   const isSourceVisible = (s: string) => !excludedSources.includes(s);
@@ -233,6 +235,7 @@ export const DashboardChart = memo(function DashboardChart({
           />
           {isSourceVisible('TOGGL') && (
             <Bar
+              isAnimationActive={!hasDesktop}
               name="Toggl"
               dataKey="togglHours"
               stackId="a"
@@ -251,6 +254,7 @@ export const DashboardChart = memo(function DashboardChart({
           )}
           {isSourceVisible('TEMPO') && (
             <Bar
+              isAnimationActive={!hasDesktop}
               name="Tempo"
               dataKey="tempoHours"
               stackId="a"
@@ -269,6 +273,7 @@ export const DashboardChart = memo(function DashboardChart({
           )}
           {isSourceVisible('CLOCKIFY') && (
             <Bar
+              isAnimationActive={!hasDesktop}
               name="Clockify"
               dataKey="clockifyHours"
               stackId="a"
@@ -287,6 +292,7 @@ export const DashboardChart = memo(function DashboardChart({
           )}
           {isSourceVisible('MANUAL') && (
             <Bar
+              isAnimationActive={!hasDesktop}
               name="Manual"
               dataKey="manualHours"
               stackId="a"

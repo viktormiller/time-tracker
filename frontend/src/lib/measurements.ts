@@ -1,4 +1,4 @@
-import { buildDashboardMetrics, type DatePreset } from './dashboard-data';
+import { buildDashboardMetrics, type DatePreset, type TimeEntry } from './dashboard-data';
 
 export interface Measurement {
   day: string;
@@ -69,16 +69,57 @@ export function overlap(rows: Measurement[]) {
   return { ms, ids, ranges, coverageMs: Math.max(0, unionMs + unplacedMs), unplacedMs };
 }
 
-/** Only reusable chart data leaves here. No preview row enters the ledger,
- * bulk selection, export, provider filters, or billable KPIs. The server
- * already allocated each share to a calendar day in the chosen time zone. */
+/** Exclude only explicit VTT bookings, never infer a match from a ticket,
+ * project or duration. Resolve claims before applying user filters. */
+export function unbookedMeasurements(rows: Measurement[], entries: TimeEntry[]) {
+  const claims = new Map<string, NonNullable<TimeEntry['desktopClaims']>>();
+  for (const entry of entries) {
+    if (entry.source !== 'DESKTOP') continue;
+    for (const claim of entry.desktopClaims ?? []) {
+      const list = claims.get(claim.sessionId) ?? [];
+      list.push(claim);
+      claims.set(claim.sessionId, list);
+    }
+  }
+  const ambiguous = new Set<string>();
+  if (!claims.size) return { rows, ambiguous };
+  const remaining = groups(rows, r => r.id).flatMap(session => {
+    const id = session[0].id;
+    const booked = claims.get(id);
+    if (!booked) return session;
+    const claimed = booked.reduce((n, c) => n + c.ms, 0);
+    if (claimed >= sum(session)) return [];
+    // For a partial booking, cut the actual claimed intervals out of each
+    // local day. Never spread a correction across days or fill a pause.
+    const pieces = booked.flatMap(c => c.pieces);
+    const rest = session.map(row => {
+      const intervals = pieces.reduce((parts, piece) => parts.flatMap(i => {
+        if (i.end <= piece.start || piece.end <= i.start) return [i];
+        return [
+          ...(i.start < piece.start ? [{ ...i, end: piece.start }] : []),
+          ...(i.end > piece.end ? [{ ...i, start: piece.end }] : []),
+        ];
+      }), row.intervals);
+      const length = (items: Measurement['intervals']) => items.reduce((n, i) => n + i.end - i.start, 0);
+      return { ...row, intervals, ms: row.ms - length(row.intervals) + length(intervals) };
+    });
+    if (sum(session) - sum(rest) !== claimed || rest.some(r => r.ms < 0)) {
+      ambiguous.add(id);
+      return [];
+    }
+    return rest.filter(r => r.ms > 0);
+  });
+  return { rows: remaining, ambiguous };
+}
+
 export function measurementChart(rows: Measurement[], range: { start: Date; end: Date }, preset: DatePreset, timezone: string) {
-  const points = rows.map(r => ({
-    id: r.id, date: r.day + 'T00:00:00', createdAt: r.day + 'T00:00:00',
-    project: r.project, description: r.title, source: 'DESKTOP', externalId: null,
-    duration: r.ms / 3_600_000, desktopAgentMs: r.actor === 'agent' ? r.ms : 0,
-  }));
   const { chartData, aggregatedData, averageWindow } =
-    buildDashboardMetrics(points, range, preset, [], 'ALL', timezone);
+    buildDashboardMetrics([], range, preset, [], 'ALL', timezone, new Date(), rows);
   return { chartData, aggregatedData, averageWindow };
+}
+
+export function summarizeDays(shown: Measurement[]) {
+  return groups(shown, r => r.day)
+    .sort((a, b) => b[0].day.localeCompare(a[0].day))
+    .map(rows => ({ day: rows[0].day, rows, collisions: overlap(rows) }));
 }

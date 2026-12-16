@@ -1,4 +1,4 @@
-import { listMeasurements, withDesktopShares } from './services/desktop-dashboard.service';
+import { readMeasurementFeed, withDesktopShares } from './services/desktop-dashboard.service';
 import { isValidTimeZone } from './utils/booking-day';
 import { providerCredentialRoutes } from './routes/provider-credentials.routes';
 import { ProviderFactory } from './providers/provider.factory';
@@ -169,7 +169,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
         return reply.code(400).send({ error: 'Invalid timezone' });
       }
       reply.header('Cache-Control', 'private, no-store');
-      return listMeasurements(prisma, tz);
+      const feed = await readMeasurementFeed(prisma, tz, request.headers['if-none-match']);
+      reply.header('ETag', feed.etag);
+      if (feed.lastSync) reply.header('X-VTT-Last-Sync', feed.lastSync);
+      return feed.rows === null ? reply.code(304).send() : feed.rows;
     });
 
     // 1. Get Aggregated Stats (optionally limited to a date range)
