@@ -31,6 +31,8 @@ export interface TimeEntry {
   source: string;
   createdAt: string;
   externalId: string | null;
+  desktopAgentMs?: number;
+  desktopMixed?: boolean;
   startTime?: string | null;
   endTime?: string | null;
 }
@@ -50,6 +52,10 @@ export interface DailyStats {
   tempoHours: number;
   manualHours: number;
   clockifyHours: number;
+  desktopHours: number;
+  desktopPersonalHours: number;
+  desktopAgentHours: number;
+  desktopMixedHours: number;
   projects: string[];
   isWeekend: boolean;
   averageHours?: number | null;
@@ -322,6 +328,10 @@ export function buildDashboardMetrics(
           tempoHours: 0,
           manualHours: 0,
           clockifyHours: 0,
+          desktopHours: 0,
+          desktopPersonalHours: 0,
+          desktopAgentHours: 0,
+          desktopMixedHours: 0,
           projects: [],
           isWeekend: isWeekend(day),
         });
@@ -362,6 +372,10 @@ export function buildDashboardMetrics(
           tempoHours: 0,
           manualHours: 0,
           clockifyHours: 0,
+          desktopHours: 0,
+          desktopPersonalHours: 0,
+          desktopAgentHours: 0,
+          desktopMixedHours: 0,
           projects: [],
           isWeekend: isWeekend(dateObj),
         };
@@ -373,6 +387,17 @@ export function buildDashboardMetrics(
       else if (entry.source === 'TEMPO') dayStat.tempoHours += dur;
       else if (entry.source === 'MANUAL') dayStat.manualHours += dur;
       else if (entry.source === 'CLOCKIFY') dayStat.clockifyHours += dur;
+      else if (entry.source === 'DESKTOP') {
+        dayStat.desktopHours += dur;
+        if (entry.desktopMixed) dayStat.desktopMixedHours += dur;
+        else {
+          const agentMs = entry.desktopAgentMs ?? 0;
+          const agent = agentMs > 0 && agentMs <= Math.round(dur * 3_600_000)
+            ? Math.min(dur, agentMs / 3_600_000) : 0;
+          dayStat.desktopAgentHours += agent;
+          dayStat.desktopPersonalHours += dur - agent;
+        }
+      }
 
       if (entry.project && !dayStat.projects.includes(entry.project)) {
         dayStat.projects.push(entry.project);

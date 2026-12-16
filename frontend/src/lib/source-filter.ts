@@ -1,6 +1,8 @@
 const EXCLUDED_SOURCES_KEY = 'user_source_filter_excluded';
 const LEGACY_INCLUDE_KEY = 'user_source_filter';
-const KNOWN_SOURCES = ['TOGGL', 'TEMPO', 'CLOCKIFY', 'MANUAL'];
+const KNOWN_SOURCES = ['TOGGL', 'TEMPO', 'CLOCKIFY', 'MANUAL', 'DESKTOP'];
+// The legacy include-list predates DESKTOP, so the migration must never hide it.
+const LEGACY_SOURCES = ['TOGGL', 'TEMPO', 'CLOCKIFY', 'MANUAL'];
 
 function parseSources(raw: string | null): string[] | null {
   if (!raw) return null;
@@ -23,7 +25,7 @@ export function getExcludedSources(): string[] {
   // Migrate the legacy include-list (empty = all visible) to exclusions
   const included = parseSources(localStorage.getItem(LEGACY_INCLUDE_KEY));
   if (included !== null && included.length > 0) {
-    const migrated = KNOWN_SOURCES.filter(s => !included.includes(s));
+    const migrated = LEGACY_SOURCES.filter(s => !included.includes(s));
     setExcludedSources(migrated);
     localStorage.removeItem(LEGACY_INCLUDE_KEY);
     return migrated;

@@ -92,3 +92,45 @@ docker compose version
 ```
 
 You can keep `docker-compose` v1 installed alongside without conflict — they're separate binaries. `deploy-prod.sh` only calls v2.
+
+## Desktop sync rollout
+
+The desktop changes introduce eight additional migrations, from
+`20261130030112_desktop_catalog` through `20261216081500_measurement_devices`.
+They add tables, sequences and a foreign key referencing existing time entries.
+No migration converts measurements into bookings. The order of the migration
+names predates two existing migrations on main. Test upgrades starting from
+the deployed schema with `prisma migrate deploy`, then repeat to verify that
+nothing remains pending.
+
+1. Check the deployed revision, database health, pending migrations, available
+   disk space and currently running services. Keep restorable database and
+   client backups, the provider encryption key and the old application images.
+   Compare the pre- and post-migration checksums of existing time entries.
+2. Verify backend, database and frontend health before pairing. Check the
+   existing dashboard and settings, the new project catalog, and that an
+   unauthenticated request to `/api/desktop/me` returns 401. The sync worker
+   lives in the existing Mac daemon. Do not launch a second production daemon.
+3. For a measurement-only connection, choose the restricted device in
+   Settings and pair with `vtt connect --measurements-only --url https://tracker.example.com`.
+   Verify `measurements_only` with `vtt --json sync status`. The Mac keeps
+   its local projects and uploads only completed, visible measurements without
+   notes. A later deletion of an acknowledged measurement sends only its
+   versioned ID and `{"deleted":true}`. The web view hides it and retains
+   version history. The token cannot submit bookings or download other devices.
+   Check **VTT-Messungen** separately from **Buchungen** and exports.
+   For a full connection, reconcile project keys and booking destinations first.
+   Matching client keys are linked without regard to case. Inspect the Mac's
+   queue and outstanding approvals again before pairing. A normal connection
+   immediately uploads queued versions, including notes, running timers and
+   soft-deleted sessions. It continues syncing future changes. Stop before
+   pairing if the approved scope differs from this behavior.
+4. Pair only the intended Mac using a fresh device token. Never log the token.
+   Compare the latest states, deletion flags, projects and millisecond totals.
+   A sync without pending approvals must leave time entries unchanged. Check
+   the daily review for overlaps and existing imports before any explicit
+   approval. Only approved bookings appear in the dashboard as VTT Desktop.
+5. If validation fails, disconnect the device or revoke its token and preserve
+   evidence. Roll the web images back together and recheck health. Keep the
+   additive database changes intact. Never restore an old database over newer
+   billing records or edit historical entries as part of an application rollback.

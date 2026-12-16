@@ -1,0 +1,1 @@
+ALTER TABLE "Device" ADD COLUMN "measurementsOnly" BOOLEAN NOT NULL DEFAULT false;

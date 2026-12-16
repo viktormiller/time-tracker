@@ -1,3 +1,4 @@
+import { Devices } from '../components/settings/Devices';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { ArrowLeft, Menu, CheckCircle, XCircle, Database, Clock, Loader2, Save } from 'lucide-react';
@@ -169,6 +170,8 @@ export function Settings({ onBack, toggleSidebar, onLimitsChanged }: SettingsPro
             ))}
           </div>
         </section>
+
+        <Devices />
 
         {/* Provider Status Section */}
         <div className="bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700">
