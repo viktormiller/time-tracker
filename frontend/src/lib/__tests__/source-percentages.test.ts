@@ -12,6 +12,7 @@ describe('calculateSourcePercentages', () => {
       TEMPO: 80,
       CLOCKIFY: 5,
       MANUAL: 0,
+      DESKTOP: 0,
     });
   });
 
@@ -24,6 +25,7 @@ describe('calculateSourcePercentages', () => {
       TEMPO: 80,
       CLOCKIFY: 0,
       MANUAL: 0,
+      DESKTOP: 0,
     });
 
     expect(calculateSourcePercentages([
@@ -33,6 +35,7 @@ describe('calculateSourcePercentages', () => {
       TEMPO: 0,
       CLOCKIFY: 0,
       MANUAL: 0,
+      DESKTOP: 0,
     });
   });
 
@@ -42,6 +45,7 @@ describe('calculateSourcePercentages', () => {
       TEMPO: 0,
       CLOCKIFY: 0,
       MANUAL: 0,
+      DESKTOP: 0,
     });
   });
 
@@ -54,6 +58,20 @@ describe('calculateSourcePercentages', () => {
       TEMPO: 67,
       CLOCKIFY: 0,
       MANUAL: 0,
+      DESKTOP: 0,
+    });
+  });
+
+  it('counts DESKTOP in the totals and its own share', () => {
+    expect(calculateSourcePercentages([
+      { source: 'TEMPO', duration: 1 },
+      { source: 'DESKTOP', duration: 3 },
+    ])).toEqual({
+      TOGGL: 0,
+      TEMPO: 25,
+      CLOCKIFY: 0,
+      MANUAL: 0,
+      DESKTOP: 75,
     });
   });
 });

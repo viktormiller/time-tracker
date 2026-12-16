@@ -1,0 +1,121 @@
+import { Prisma, PrismaClient, type DesktopSession, type TimeEntry } from '@prisma/client';
+import { dayOf, dayRange } from '../utils/booking-day';
+import { parseIsoTimestamp } from '../schemas/desktop.schema';
+
+type Measurement = Pick<DesktopSession, 'id' | 'payload' | 'actorKind' | 'totalMs' | 'startedAt'>;
+type Range = { start: number; end: number; reviewed?: true };
+type Share = { day: string; ms: number; intervals: Range[] };
+const object = (x: Prisma.JsonValue | undefined) =>
+  x && typeof x === 'object' && !Array.isArray(x) ? x : {};
+const text = (x: Prisma.JsonValue | undefined) => typeof x === 'string' ? x.trim() : '';
+const list = (x: Prisma.JsonValue | undefined) => Array.isArray(x) ? x : [];
+
+/**
+ * Mirror Desktop's measured intervals (start + monotonic duration). Time not
+ * tied to an interval never fills a pause. The session's total is authoritative.
+ */
+export function measurementDays(row: Measurement, timezone: string) {
+  const payload = object(row.payload);
+  const project = object(payload.project);
+  const start = parseIsoTimestamp(payload.shown_start) ?? row.startedAt.getTime();
+  const total = Number(row.totalMs);
+  const shares = new Map<string, Share>();
+  const share = (at: number) => {
+    const day = dayOf(new Date(at), timezone);
+    if (!shares.has(day)) shares.set(day, { day, ms: 0, intervals: [] });
+    return shares.get(day)!;
+  };
+  let remaining = total;
+  // Some clients retain the original intervals when an edited span replaces
+  // them. Use only the displayed span for day boundaries and coverage.
+  const span = object(payload.span);
+  const intervals = payload.span ? [{ start: span.start, ms: total }] : list(payload.intervals);
+  for (const part of intervals) {
+    const interval = object(part);
+    let cursor = parseIsoTimestamp(interval.start);
+    const ms = interval.ms;
+    if (cursor === null || typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms <= 0) continue;
+    const end = cursor + ms;
+    // Reject pathological ranges instead of iterating untrusted dates for years.
+    if (ms > 366 * 86_400_000 || !Number.isFinite(new Date(end).getTime())) {
+      throw new Error('Invalid desktop interval');
+    }
+    while (cursor < end) {
+      const day = share(cursor);
+      const until = Math.min(end, dayRange(day.day, timezone).end.getTime());
+      if (until <= cursor) throw new Error('Invalid day boundary');
+      day.intervals.push({ start: cursor, end: until });
+      day.ms += until - cursor;
+      cursor = until;
+    }
+    remaining -= ms;
+  }
+  // A manual span replaces all previous adjustments.
+  if (!payload.span) {
+    for (const part of list(payload.adjustments)) {
+      const adjustment = object(part);
+      const at = parseIsoTimestamp(adjustment.from);
+      const ms = adjustment.ms;
+      if (at !== null && typeof ms === 'number' && Number.isSafeInteger(ms) && ms > 0) {
+        const day = share(at);
+        day.ms += ms;
+        // Desktop anchors a fully kept review range on its start day.
+        // A partial amount has no known position within that range.
+        const to = parseIsoTimestamp(adjustment.to);
+        if (to !== null && to - at === ms) day.intervals.push({ start: at, end: to, reviewed: true });
+        remaining -= ms;
+      }
+    }
+  }
+  if (remaining || !shares.size) share(start).ms += remaining;
+  // Negative corrections reaching into a different day cannot safely be
+  // attributed by the web UI. Do not silently rebalance amounts across days.
+  if ([...shares.values()].some(s => s.ms < 0)) throw new Error('Ambiguous desktop correction');
+  return [...shares.values()].map(s => ({
+    ...s,
+    intervals: s.intervals.sort((a, b) => a.start - b.start),
+    id: row.id,
+    actor: row.actorKind,
+    project: text(project.name) || text(project.key) || 'Ohne Projekt',
+    projectKey: text(project.key),
+    client: text(project.client_name),
+    ticket: text(payload.ticket_ref),
+    title: text(payload.title),
+  }));
+}
+
+/** Owner-only projection. Never expose the payload, notes or device information. */
+export async function listMeasurements(prisma: PrismaClient, timezone: string) {
+  const rows = await prisma.desktopSession.findMany({
+    where: { state: 'stopped', deletedAt: null },
+    select: { id: true, actorKind: true, startedAt: true, totalMs: true, payload: true },
+    orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
+  });
+  return rows.flatMap(row => measurementDays(row, timezone));
+}
+
+/** Split only amounts attributable to agents in the immutable approved snapshot.
+ * Coverage and manual overrides have no meaningful split when both actors worked.
+ */
+export async function withDesktopShares(prisma: PrismaClient, entries: TimeEntry[]) {
+  const ids = entries.filter(e => e.source === 'DESKTOP').map(e => e.id);
+  if (!ids.length) return entries;
+  const rows = await prisma.desktopBooking.findMany({
+    where: { timeEntryId: { in: ids }, kind: 'booking' },
+    select: { timeEntryId: true, durationMs: true, amountRule: true, snapshot: true },
+  });
+  const bookings = new Map(rows.map(r => [r.timeEntryId, r]));
+  return entries.map(entry => {
+    const b = bookings.get(entry.id);
+    if (!b) return entry;
+    const { person_ms: person, agent_ms: agent } = object(object(b.snapshot).figures);
+    if (typeof agent !== 'number' || typeof person !== 'number' ||
+        !Number.isSafeInteger(agent) || agent <= 0 || !Number.isSafeInteger(person) || person < 0 ||
+        Number(b.durationMs) !== Math.round(entry.duration * 3_600_000)) return entry;
+    if (!person) return { ...entry, desktopAgentMs: Number(b.durationMs) };
+    if (b.amountRule === 'sum' && agent + person === Number(b.durationMs)) {
+      return { ...entry, desktopAgentMs: agent };
+    }
+    return { ...entry, desktopMixed: true };
+  });
+}

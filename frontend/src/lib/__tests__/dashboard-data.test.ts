@@ -144,3 +144,36 @@ describe('dashboard-data optimizations (equivalence & correctness)', () => {
     expect(byProjectAsc.map((e) => e.id)).toEqual(['b', 'a']);
   });
 });
+
+it('counts a VTT booking once in the stack, day details and filtered totals', () => {
+  const date = new Date(2026, 11, 14, 12).toISOString();
+  const base = { date, project: 'Demo', description: 'Test', createdAt: date, externalId: 'same-id' };
+  const data = [
+    { ...base, id: 'desktop', duration: 1.25, source: 'DESKTOP' },
+    { ...base, id: 'toggl', duration: 2, source: 'TOGGL' },
+  ];
+  const run = (excluded: string[]) => buildDashboardMetrics(data,
+    { start: new Date(2026, 11, 14), end: new Date(2026, 11, 14, 23, 59, 59) },
+    'CUSTOM', excluded, 'ALL', 'Asia/Seoul', new Date(date));
+  const full = run([]);
+  expect(full.totalHoursFiltered).toBe(3.25);
+  expect(full.chartData).toMatchObject([{ desktopHours: 1.25, togglHours: 2, totalHours: 3.25 }]);
+  const details = sortAndFilterTableEntries(full.filteredEntries, '2026-12-14', { key: 'duration', direction: 'asc' });
+  expect(details.map(r => r.source)).toEqual(['DESKTOP', 'TOGGL']);
+  expect(run(['DESKTOP']).chartData).toMatchObject([{ desktopHours: 0, totalHours: 2 }]);
+  expect(run(['DESKTOP']).filteredEntries.map(e => e.id)).toEqual(['toggl']);
+});
+
+it('stacks the approved amount once for exact agent shares and non-additive bookings', () => {
+  const date = new Date(2026, 11, 15, 12).toISOString();
+  const base = { date, project: 'Demo', description: 'Test', createdAt: date, externalId: null, source: 'DESKTOP' };
+  const data = [
+    { ...base, id: 'both', duration: 2, desktopAgentMs: 1800000 },
+    { ...base, id: 'custom', duration: 1.25, desktopMixed: true },
+    { ...base, id: 'other', duration: 1, source: 'TOGGL' },
+  ];
+  const { chartData } = buildDashboardMetrics(data,
+    { start: new Date(2026, 11, 15), end: new Date(2026, 11, 15, 23, 59, 59) }, 'CUSTOM', [], 'ALL', 'Asia/Seoul');
+  expect(chartData).toMatchObject([{ desktopPersonalHours: 1.5, desktopAgentHours: 0.5, desktopMixedHours: 1.25,
+    desktopHours: 3.25, togglHours: 1, totalHours: 4.25 }]);
+});

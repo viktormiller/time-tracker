@@ -1,4 +1,4 @@
-export const TIME_ENTRY_SOURCES = ['TOGGL', 'TEMPO', 'CLOCKIFY', 'MANUAL'] as const;
+export const TIME_ENTRY_SOURCES = ['TOGGL', 'TEMPO', 'CLOCKIFY', 'MANUAL', 'DESKTOP'] as const;
 
 export type TimeEntrySource = (typeof TIME_ENTRY_SOURCES)[number];
 
@@ -18,6 +18,7 @@ export function calculateSourcePercentages(
     TEMPO: 0,
     CLOCKIFY: 0,
     MANUAL: 0,
+    DESKTOP: 0,
   };
 
   let totalDuration = 0;
@@ -38,5 +39,6 @@ export function calculateSourcePercentages(
     TEMPO: Math.round((totals.TEMPO / totalDuration) * 100),
     CLOCKIFY: Math.round((totals.CLOCKIFY / totalDuration) * 100),
     MANUAL: Math.round((totals.MANUAL / totalDuration) * 100),
+    DESKTOP: Math.round((totals.DESKTOP / totalDuration) * 100),
   };
 }

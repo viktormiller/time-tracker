@@ -35,6 +35,8 @@ import {
   FileText,
   Plus,
   Gauge,
+  FolderKanban,
+  Lock,
   Menu,
   AlertTriangle,
   Timer,
@@ -60,6 +62,8 @@ import { ProjectCell } from './ProjectCell';
 import { getTimezone, setTimezone } from '../lib/timezone';
 import { getExcludedSources, setExcludedSources } from '../lib/source-filter';
 import { SourceFilterToggle } from './SourceFilterToggle';
+import { SourceBadge } from './SourceBadge';
+import { isLockedSource } from '../lib/sources';
 import { ProjectFilter } from './ProjectFilter';
 import { getHourLimits, type HourLimits } from '../lib/hour-limits';
 import { ThemeToggle } from './ThemeToggle';
@@ -91,9 +95,11 @@ const SettingsPage = lazy(() =>
 const Estimates = lazy(() =>
   import('../pages/Estimates').then((m) => ({ default: m.Estimates }))
 );
+const Projects = lazy(() => import('../pages/Projects').then(m => ({ default: m.Projects })));
 const Utilities = lazy(() =>
   import('../pages/Utilities').then((m) => ({ default: m.Utilities }))
 );
+const VttMeasurements = lazy(() => import('./VttMeasurements'));
 const DashboardChart = lazy(() => import('./DashboardChart'));
 const DateRangeCalendar = lazy(() => import('./DateRangeCalendar'));
 
@@ -135,7 +141,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
 
   // --- VIEW STATE ---
   const [currentView, setCurrentView] = useState<
-    'dashboard' | 'add-entry' | 'settings' | 'estimates' | 'utilities'
+    'dashboard' | 'add-entry' | 'settings' | 'estimates' | 'utilities' | 'projects'
   >('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(
     () => localStorage.getItem('sidebarOpen') !== 'false'
@@ -158,6 +164,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   }, []);
 
   // --- STATE ---
+  const [measurements, setMeasurements] = useState(false);
   const [entries, setEntries] = useState<ParsedTimeEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -212,7 +219,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await axios.get<TimeEntry[]>(`${API_URL}/stats`);
+      const res = await axios.get<TimeEntry[]>(`${API_URL}/stats?desktop=actors`);
       if (Array.isArray(res.data)) {
         setEntries(parseTimeEntries(res.data));
         setSelectedEntries(new Set());
@@ -532,11 +539,11 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
     [filteredEntries]
   );
 
+  const selectable = useMemo(() => tableEntries.filter(e => !isLockedSource(e.source)), [tableEntries]);
+  const allSelected = selectable.length > 0 && selectable.every(e => selectedEntries.has(e.id));
   const toggleSelectAll = useCallback(() => {
-    setSelectedEntries((prev) =>
-      prev.size === tableEntries.length ? new Set() : new Set(tableEntries.map((e) => e.id))
-    );
-  }, [tableEntries]);
+    setSelectedEntries(allSelected ? new Set() : new Set(selectable.map(e => e.id)));
+  }, [selectable, allSelected]);
 
   const handleSort = useCallback((key: SortKey) => {
     setSortConfig((current) => ({
@@ -738,6 +745,12 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
             />
           </Suspense>
         );
+      case 'projects':
+        return (
+          <Suspense fallback={<PageLoader />}>
+            <Projects onBack={() => setCurrentView('dashboard')} toggleSidebar={toggleSidebar} />
+          </Suspense>
+        );
       case 'utilities':
         return (
           <Suspense fallback={<PageLoader />}>
@@ -796,6 +809,17 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
           >
             <Layers size={18} />
             Schätzungen
+          </button>
+          <button
+            onClick={() => navigateTo('projects')}
+            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition text-sm font-medium ${
+              currentView === 'projects'
+                ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/30'
+                : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+            }`}
+          >
+            <FolderKanban size={18} />
+            Projekte
           </button>
           <button
             onClick={() => navigateTo('settings')}
@@ -886,6 +910,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                   {/* THEME TOGGLE */}
                   <ThemeToggle />
 
+                  {!measurements && <>
                   <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 mx-1 hidden md:block"></div>
 
                   {/* UNIFIED SYNC BUTTON */}
@@ -1107,11 +1132,21 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                       CSV Import
                     </button>
                   </div>
+                  </>}
                 </div>
               </header>
 
               {/* CONTROLS */}
               <div className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex flex-wrap items-center gap-4">
+                <div role="group" aria-label="Datenansicht" className="inline-flex rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 p-1">
+                  {['Buchungen', 'VTT-Messungen'].map((label, index) => (
+                    <button type="button" key={label} aria-pressed={measurements === (index === 1)}
+                      className="rounded-md px-3 py-2 text-sm font-medium text-gray-600 dark:text-gray-300 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-800 dark:aria-pressed:bg-indigo-500/30 dark:aria-pressed:text-indigo-100"
+                      onClick={() => { setMeasurements(index === 1); setSelectedEntries(new Set()); }}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
                 <TogglDateRangePicker
                   preset={datePreset}
                   range={dateRange}
@@ -1127,8 +1162,8 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                   onNext={() => navigateDateRange('next')}
                 />
 
+                {!measurements && <>
                 <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 mx-1 hidden md:block"></div>
-
                 <SourceFilterToggle value={excludedSources} onChange={handleExcludedSourcesChange} />
                 <ProjectFilter
                   value={filterProject}
@@ -1148,8 +1183,15 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                     <XCircle size={16} /> Reset
                   </button>
                 )}
+                </>}
               </div>
 
+              {measurements ? (
+                <Suspense fallback={<PageLoader />}>
+                  <VttMeasurements key={[timezone, dateRange.start.getTime(), dateRange.end.getTime()].join(':')} range={dateRange} preset={datePreset} timezone={timezone}
+                    isDarkMode={isDarkMode} showAverage={showAverage} showValues={showChartValues} />
+                </Suspense>
+              ) : <>
               {/* KPIs */}
               <div
                 className={`grid grid-cols-1 ${hourLimits.weeklyLimit ? 'sm:grid-cols-2 lg:grid-cols-4' : 'md:grid-cols-3'} gap-6`}
@@ -1337,10 +1379,8 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                         <th className="px-3 py-3 w-[40px]">
                           <input
                             type="checkbox"
-                            checked={
-                              tableEntries.length > 0 &&
-                              selectedEntries.size === tableEntries.length
-                            }
+                            checked={allSelected}
+                            disabled={!selectable.length}
                             onChange={toggleSelectAll}
                             className="rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
                           />
@@ -1428,6 +1468,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                   )}
                 </div>
               </div>
+              </>}
             </div>
           </div>
         )}
@@ -1437,12 +1478,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
 }
 
 // --- MEMOIZED TABLE ROW ---
-const SOURCE_BADGE_CLASS: Record<string, string> = {
-  TOGGL: 'bg-pink-100 dark:bg-pink-900 text-pink-800 dark:text-pink-200',
-  MANUAL: 'bg-purple-100 dark:bg-purple-900 text-purple-800 dark:text-purple-200',
-  CLOCKIFY: 'bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200',
-};
-
 const TimeEntryRow = memo(function TimeEntryRow({
   entry,
   formattedDate,
@@ -1468,20 +1503,20 @@ const TimeEntryRow = memo(function TimeEntryRow({
         <input
           type="checkbox"
           checked={isSelected}
+          disabled={isLockedSource(entry.source)}
           onChange={() => onToggleSelect(entry.id)}
           className="rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
         />
       </td>
       <td className="px-6 py-3 text-gray-600 dark:text-gray-300">{formattedDate}</td>
       <td className="px-6 py-3">
-        <span
-          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-            SOURCE_BADGE_CLASS[entry.source] ??
-            'bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200'
-          }`}
-        >
-          {entry.source}
-        </span>
+        <SourceBadge source={entry.source} />
+        {entry.source === 'DESKTOP' && (entry.desktopMixed || entry.desktopAgentMs) ? (
+          <span className="block text-xs text-cyan-800 dark:text-cyan-200">
+            {entry.desktopMixed ? 'Gemischt · ohne Aufteilung'
+              : 'davon Agent ' + ((entry.desktopAgentMs ?? 0) / 3_600_000).toFixed(2) + ' h'}
+          </span>
+        ) : null}
       </td>
       <td className="px-6 py-3">
         <ProjectCell project={entry.project} source={entry.source} jiraBaseUrl={jiraBaseUrl} />
@@ -1496,22 +1531,28 @@ const TimeEntryRow = memo(function TimeEntryRow({
         {entry.duration.toFixed(2)} h
       </td>
       <td className="px-6 py-3 text-right">
-        <div className="flex justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-          <button
-            onClick={() => onEdit(entry)}
-            className="p-1 text-gray-400 dark:text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900 rounded"
-            title="Bearbeiten"
-          >
-            <Pencil size={16} />
-          </button>
-          <button
-            onClick={() => onDelete(entry.id)}
-            className="p-1 text-gray-400 dark:text-gray-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900 rounded"
-            title="Löschen"
-          >
-            <Trash2 size={16} />
-          </button>
-        </div>
+        {isLockedSource(entry.source) ? (
+          <span className="inline-block text-gray-400" title="In VTT Desktop gebucht und hier geschützt">
+            <Lock size={16} aria-label="Geschützt" />
+          </span>
+        ) : (
+          <div className="flex justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button
+              onClick={() => onEdit(entry)}
+              className="p-1 text-gray-400 dark:text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900 rounded"
+              title="Bearbeiten"
+            >
+              <Pencil size={16} />
+            </button>
+            <button
+              onClick={() => onDelete(entry.id)}
+              className="p-1 text-gray-400 dark:text-gray-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900 rounded"
+              title="Löschen"
+            >
+              <Trash2 size={16} />
+            </button>
+          </div>
+        )}
       </td>
     </tr>
   );

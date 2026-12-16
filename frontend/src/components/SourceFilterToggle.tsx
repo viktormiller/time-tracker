@@ -31,6 +31,12 @@ const SOURCES: { value: string; label: string; activeClass: string; dotClass: st
     activeClass: 'bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-200 border-purple-300 dark:border-purple-500/40',
     dotClass: 'bg-purple-500',
   },
+  {
+    value: 'DESKTOP',
+    label: 'VTT Desktop',
+    activeClass: 'bg-cyan-100 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-200 border-cyan-300 dark:border-cyan-500/40',
+    dotClass: 'bg-cyan-500',
+  },
 ];
 
 export function SourceFilterToggle({ value, onChange }: SourceFilterToggleProps) {
@@ -39,9 +45,9 @@ export function SourceFilterToggle({ value, onChange }: SourceFilterToggleProps)
   };
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2 min-w-0">
       <Filter size={16} className="text-gray-400 dark:text-gray-500 flex-shrink-0" />
-      <div className="inline-flex items-center gap-0.5 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 p-1 h-10">
+      <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 p-1 min-h-10">
         {SOURCES.map(({ value: v, label, activeClass, dotClass }) => {
           const isVisible = !value.includes(v);
           return (

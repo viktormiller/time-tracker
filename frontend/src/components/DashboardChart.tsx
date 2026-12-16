@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, useCallback } from 'react';
+import { memo, useMemo, useState, useCallback, useId } from 'react';
 import {
   ComposedChart,
   Bar,
@@ -23,9 +23,10 @@ const SOURCE_BY_LABEL: Record<string, TimeEntrySource> = {
   Tempo: 'TEMPO',
   Clockify: 'CLOCKIFY',
   Manual: 'MANUAL',
+  'VTT Desktop': 'DESKTOP',
 };
 
-const STACK_ORDER = ['TOGGL', 'TEMPO', 'CLOCKIFY', 'MANUAL'] as const;
+const STACK_ORDER = ['TOGGL', 'TEMPO', 'CLOCKIFY', 'MANUAL', 'DESKTOP'] as const;
 
 interface ChartTickProps {
   x?: number;
@@ -35,6 +36,7 @@ interface ChartTickProps {
 
 interface BarClickPayload {
   dateStr?: string;
+  activeLabel?: string;
   activePayload?: Array<{ payload?: { dateStr?: string } }>;
 }
 
@@ -69,9 +71,18 @@ export const DashboardChart = memo(function DashboardChart({
 }: DashboardChartProps) {
   const [chartWidth, setChartWidth] = useState(0);
 
+  const stripeId = useId();
+  const desktopSeries = [
+    { key: 'desktopPersonalHours', label: 'VTT Desktop', color: '#06b6d4' },
+    { key: 'desktopAgentHours', label: 'VTT · Agent', color: '#06b6d4' },
+    { key: 'desktopMixedHours', label: 'VTT · Gemischt', color: '#0e7490' },
+  ] as const;
+  const series = desktopSeries.filter(s => chartData.some(d => d[s.key] > 0));
+  const totalHours = chartData.reduce((sum, d) => sum + d.totalHours, 0);
+  const hasBookings = chartData.some(d => d.desktopHours > 0);
   const visibleSources = useMemo(
-    () => STACK_ORDER.filter((s) => !excludedSources.includes(s)),
-    [excludedSources]
+    () => STACK_ORDER.filter((s) => !excludedSources.includes(s) && (s !== 'DESKTOP' || hasBookings)),
+    [excludedSources, hasBookings]
   );
 
   const isSourceVisible = (s: string) => !excludedSources.includes(s);
@@ -113,7 +124,8 @@ export const DashboardChart = memo(function DashboardChart({
   const handleBarClick = useCallback(
     (data: BarClickPayload) => {
       let clickedDateStr: string | null = null;
-      if (data?.dateStr) clickedDateStr = data.dateStr;
+      if (typeof data?.activeLabel === 'string') clickedDateStr = data.activeLabel;
+      else if (data?.dateStr) clickedDateStr = data.dateStr;
       else if (data?.activePayload && data.activePayload.length > 0) {
         clickedDateStr = data.activePayload[0].payload?.dateStr ?? null;
       }
@@ -145,13 +157,19 @@ export const DashboardChart = memo(function DashboardChart({
   );
 
   return (
-    <div className="h-[340px] sm:h-[400px] w-full">
+    <div className="h-[340px] sm:h-[400px] w-full overflow-x-clip">
       <ResponsiveContainer width="100%" height="100%" onResize={(width) => setChartWidth(width)}>
         <ComposedChart
           data={chartData}
           margin={{ top: showChartValues ? 28 : 12, right: 12, left: -12, bottom: 5 }}
           onClick={(state) => handleBarClick(state as unknown as BarClickPayload)}
         >
+          <defs>
+            <pattern id={stripeId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="6" height="6" fill={isDarkMode ? '#164e63' : '#cffafe'} />
+              <rect width="3" height="6" fill="#06b6d4" />
+            </pattern>
+          </defs>
           <CartesianGrid
             strokeDasharray="3 3"
             vertical={false}
@@ -181,7 +199,7 @@ export const DashboardChart = memo(function DashboardChart({
             tickFormatter={(val) => `${val}h`}
           />
           <Tooltip
-            formatter={(val: number) => [val.toFixed(2) + ' h']}
+            formatter={(val: number, name) => [val.toFixed(2) + ' h', name]}
             labelFormatter={(label) =>
               typeof label === 'string'
                 ? format(parseISO(label), 'EE dd.MM.yy', { locale: de })
@@ -198,9 +216,17 @@ export const DashboardChart = memo(function DashboardChart({
           />
           <Legend
             iconType="circle"
-            height={48}
+            height={chartWidth && chartWidth < 550 ? 84 : 48}
             wrapperStyle={{ paddingTop: '8px' }}
             formatter={(value: string) => {
+              const part = series.find(s => s.label === value);
+              if (part && totalHours > 0) {
+                const share = chartData.reduce((sum, day) => sum + day[part.key], 0);
+                return <span>{part.key === 'desktopAgentHours' && (
+                  <i aria-hidden className="mr-1 inline-block size-3 rounded-sm bg-cyan-500"
+                    style={{ backgroundImage: 'repeating-linear-gradient(135deg, transparent 0 2px, #164e63 2px 4px)' }} />
+                )}{value} {Math.round(100 * share / totalHours)}%</span>;
+              }
               const source = SOURCE_BY_LABEL[value];
               return source ? `${value} ${sourcePercentages[source]}%` : value;
             }}
@@ -213,7 +239,6 @@ export const DashboardChart = memo(function DashboardChart({
               fill="#E57CD8"
               radius={barRadius('TOGGL')}
               cursor="pointer"
-              onClick={(data) => handleBarClick(data as unknown as BarClickPayload)}
             >
               {aggregatedData.map((entry, index) => (
                 <Cell
@@ -232,7 +257,6 @@ export const DashboardChart = memo(function DashboardChart({
               fill="#3B82F6"
               radius={barRadius('TEMPO')}
               cursor="pointer"
-              onClick={(data) => handleBarClick(data as unknown as BarClickPayload)}
             >
               {aggregatedData.map((entry, index) => (
                 <Cell
@@ -251,7 +275,6 @@ export const DashboardChart = memo(function DashboardChart({
               fill="#10B981"
               radius={barRadius('CLOCKIFY')}
               cursor="pointer"
-              onClick={(data) => handleBarClick(data as unknown as BarClickPayload)}
             >
               {aggregatedData.map((entry, index) => (
                 <Cell
@@ -270,7 +293,6 @@ export const DashboardChart = memo(function DashboardChart({
               fill="#A855F7"
               radius={barRadius('MANUAL')}
               cursor="pointer"
-              onClick={(data) => handleBarClick(data as unknown as BarClickPayload)}
             >
               {aggregatedData.map((entry, index) => (
                 <Cell
@@ -281,6 +303,16 @@ export const DashboardChart = memo(function DashboardChart({
               ))}
             </Bar>
           )}
+          {isSourceVisible('DESKTOP') && series.map((part, i) => (
+            <Bar key={part.key} isAnimationActive={false} name={part.label} dataKey={part.key} stackId="a" fill={part.color}
+              radius={i === series.length - 1 ? barRadius('DESKTOP') : 0} cursor="pointer">
+              {aggregatedData.map(day => (
+                <Cell key={day.dateStr}
+                  fill={part.key === 'desktopAgentHours' ? 'url(#' + stripeId + ')' : part.color}
+                  fillOpacity={selectedDay && day.dateStr !== selectedDay ? 0.3 : 1} />
+              ))}
+            </Bar>
+          ))}
           {showAverage && (
             <Line
               type="monotone"

@@ -19,6 +19,11 @@ describe('Source Filter (exclusion semantics)', () => {
     expect(getExcludedSources()).toEqual(['CLOCKIFY']);
   });
 
+  it('round-trips an excluded DESKTOP', () => {
+    setExcludedSources(['DESKTOP']);
+    expect(getExcludedSources()).toEqual(['DESKTOP']);
+  });
+
   it('drops unknown sources from stored value', () => {
     localStorage.setItem(EXCLUDED_KEY, JSON.stringify(['CLOCKIFY', 'BOGUS', 42]));
     expect(getExcludedSources()).toEqual(['CLOCKIFY']);
@@ -37,6 +42,12 @@ describe('Source Filter (exclusion semantics)', () => {
       expect(localStorage.getItem(LEGACY_KEY)).toBeNull();
       // Persisted, so the next read no longer depends on the legacy key
       expect(JSON.parse(localStorage.getItem(EXCLUDED_KEY)!)).toEqual(['CLOCKIFY', 'MANUAL']);
+    });
+
+    it('keeps DESKTOP visible when migrating a legacy include-list', () => {
+      localStorage.setItem(LEGACY_KEY, JSON.stringify(['TOGGL', 'TEMPO']));
+      expect(getExcludedSources()).not.toContain('DESKTOP');
+      expect(getExcludedSources()).toEqual(['CLOCKIFY', 'MANUAL']);
     });
 
     it('treats a legacy empty list (= all visible) as no exclusions', () => {

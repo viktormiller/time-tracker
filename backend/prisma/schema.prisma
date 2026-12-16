@@ -11,7 +11,7 @@ datasource db {
 // Unified model for all time entries
 model TimeEntry {
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  source      String   // "TOGGL" | "TEMPO" | "MANUAL"
+  source      String   // "TOGGL" | "TEMPO" | "CLOCKIFY" | "MANUAL" | "DESKTOP"
   externalId  String?  // Optional ID from external system
   date        DateTime @db.Timestamptz(6) // The actual date of work (includes start time)
   duration    Float    // Duration in hours (decimal)
@@ -20,6 +20,7 @@ model TimeEntry {
   startTime   String?  // Optional: start time in HH:mm format (for manual entries)
   endTime     String?  // Optional: end time in HH:mm format (for manual entries)
   createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  desktopBooking DesktopBooking? // the booking that created a DESKTOP row (not a column)
 
   // Kombinierter Unique Index
   // Ein Eintrag ist eindeutig durch seine Quelle und seine externe ID.
@@ -120,4 +121,175 @@ model MeterReading {
 model ProviderCredential {
   provider String @id
   sealed   Bytes
+}
+
+// Catalog of clients and projects handed to the desktop timers.
+// Every write bumps CatalogState.version in the same transaction.
+model Client {
+  id         String    @id @default(uuid())
+  name       String    @unique
+  archivedAt DateTime? @db.Timestamptz(6)
+  bookedIn   String    @default("VTT") // "VTT" | "TEMPO"
+  createdAt  DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(6)
+  projects   Project[]
+}
+
+model Project {
+  id         String    @id @default(uuid())
+  key        String    @unique
+  name       String
+  clientId   String
+  client     Client    @relation(fields: [clientId], references: [id])
+  archivedAt DateTime? @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(6)
+  importMappings ImportMapping[]
+  desktopBookings DesktopBooking[]
+
+  @@index([clientId])
+}
+
+model CatalogState {
+  id      Int @id @default(1)
+  version Int @default(0)
+}
+
+// Owner-set rule that assigns imported entries (by provider and project text)
+// to a catalog project. Imported TimeEntry rows are never changed.
+model ImportMapping {
+  id         String   @id @default(uuid())
+  source     String   // "TEMPO" | "TOGGL" | "CLOCKIFY"
+  matchValue String   // Tempo: Jira project key; Toggl/Clockify: whole project text
+  projectId  String
+  project    Project  @relation(fields: [projectId], references: [id])
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  @@unique([source, matchValue])
+  @@index([projectId])
+}
+
+// One record per Mac running the desktop timer service. macId is bound by the
+// first authenticated desktop request and never changes afterwards.
+model Device {
+  id         String        @id @default(uuid())
+  name       String
+  macId      String?       @unique
+  measurementsOnly Boolean @default(false)
+  createdAt  DateTime      @default(now()) @db.Timestamptz(6)
+  lastSeenAt DateTime?     @db.Timestamptz(6)
+  tokens     DeviceToken[]
+  sessions   DesktopSession[]
+  bookings   DesktopBooking[]
+}
+
+// Device tokens: only the SHA-256 (lowercase hex) of the plain token is stored.
+// A device has at most one token with revokedAt null.
+model DeviceToken {
+  id        String    @id @default(uuid())
+  deviceId  String
+  device    Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  createdAt DateTime  @default(now()) @db.Timestamptz(6)
+  revokedAt DateTime? @db.Timestamptz(6)
+
+  @@index([deviceId])
+}
+
+// Newest state of a time entry measured by a desktop timer. The device of the
+// first version owns the session; only it may write further versions. change
+// comes from the sequence desktop_change_seq, taken under a transaction-level
+// advisory lock so change numbers commit in order. These rows never reach
+// TimeEntry or any existing total.
+model DesktopSession {
+  id        String    @id // the Mac's session id
+  deviceId  String
+  device    Device    @relation(fields: [deviceId], references: [id])
+  version   Int
+  change    BigInt    @unique
+  state     String // "running" | "paused" | "stopped"
+  actorName String
+  actorKind String // "human" | "agent"
+  projectId String? // a catalog Project.id, or null when the project is unknown to VTT
+  startedAt DateTime  @db.Timestamptz(6)
+  stoppedAt DateTime? @db.Timestamptz(6)
+  deletedAt DateTime? @db.Timestamptz(6) // set while the Mac holds the session as deleted
+  totalMs   BigInt
+  asOf      DateTime  @db.Timestamptz(6)
+  payload   Json // the session object exactly as the owner sent it
+  updatedAt DateTime  @updatedAt @db.Timestamptz(6)
+  versions  DesktopSessionVersion[]
+  claims    DesktopClaim[]
+
+  @@index([deviceId])
+}
+
+// Every version of a desktop session received. change is null for a version
+// that arrived after a newer one (kept in history only, not a change).
+model DesktopSessionVersion {
+  sessionId  String
+  session    DesktopSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  version    Int
+  payload    Json
+  asOf       DateTime       @db.Timestamptz(6)
+  receivedAt DateTime       @default(now()) @db.Timestamptz(6)
+  change     BigInt?        @unique
+
+  @@id([sessionId, version])
+}
+
+// A booking or skip decided in VTT Desktop for one day. It claims shares of
+// desktop sessions; a booking also creates one TimeEntry (source DESKTOP). change
+// comes from desktop_change_seq under the same advisory lock as session changes.
+// The row changes only once: undoneAt and change when a skip is undone.
+model DesktopBooking {
+  id          String         @id // the Mac's booking id, also the idempotency key
+  deviceId    String // the device that sent it
+  device      Device         @relation(fields: [deviceId], references: [id], onDelete: Restrict)
+  kind        String // "booking" | "skip"
+  projectId   String?
+  project     Project?       @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  day         DateTime       @db.Date
+  timezone    String
+  amountRule  String? // "sum" | "coverage" | "custom", null for a skip
+  durationMs  BigInt
+  description String
+  firstStart  DateTime?      @db.Timestamptz(6)
+  approvedAt  DateTime       @db.Timestamptz(6)
+  snapshot    Json // the request body as received
+  timeEntryId String?        @unique @db.Uuid
+  timeEntry   TimeEntry?     @relation(fields: [timeEntryId], references: [id], onDelete: Restrict)
+  change      BigInt         @unique
+  createdAt   DateTime       @default(now()) @db.Timestamptz(6)
+  undoneAt    DateTime?      @db.Timestamptz(6)
+  claims      DesktopClaim[]
+
+  @@index([deviceId])
+}
+
+// The share of one session a booking or skip claims. Never updated or deleted.
+model DesktopClaim {
+  id             String              @id @default(uuid())
+  bookingId      String
+  booking        DesktopBooking      @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  sessionId      String
+  session        DesktopSession      @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  sessionVersion Int
+  ms             BigInt
+  pieces         DesktopClaimPiece[]
+
+  @@unique([bookingId, sessionId])
+  @@index([sessionId])
+}
+
+// One claimed time range [start, end) of a claim. Never updated or deleted.
+model DesktopClaimPiece {
+  id      String       @id @default(uuid())
+  claimId String
+  claim   DesktopClaim @relation(fields: [claimId], references: [id], onDelete: Restrict)
+  start   DateTime     @db.Timestamptz(6)
+  end     DateTime     @db.Timestamptz(6)
+
+  @@index([claimId])
 }
