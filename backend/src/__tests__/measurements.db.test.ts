@@ -83,6 +83,11 @@ test('the dashboard never exposes notes and never counts a measurement as an add
   expect(answer.statusCode).toBe(201);
   const stats = await ownerCall(app, jwt, 'GET', '/api/stats?desktop=actors');
   expect(stats.json()).toMatchObject([{ source: 'DESKTOP', duration: 1, desktopAgentMs: 1800000 }]);
+  expect(stats.json()[0].desktopClaims).toEqual(expect.arrayContaining(['id0', 'id1'].map(sessionId => ({
+    sessionId, ms: 1800000,
+    pieces: [{ start: Date.parse('2026-12-01T01:00:00Z'), end: Date.parse('2026-12-01T01:30:00Z') }],
+  }))));
+  expect((await ownerCall(app, jwt, 'GET', '/api/stats')).body).not.toContain('desktopClaims');
   expect((await read()).body).not.toContain('private note');
   expect(stats.body).not.toContain('private note');
 });
@@ -111,4 +116,51 @@ test('a fully retained review range has a position, a partial amount stays unpla
     { start: Date.parse(start), end: Date.parse('2026-12-01T15:00:00Z') },
   ]);
   expect(data[1].ms).toBe(1800000);
+});
+
+test('conditional reads use the latest accepted change, not client time, retries or browser visits', async () => {
+  const poll = (tag: string, tz = 'Asia%2FSeoul') => app.inject({
+    url: '/api/vtt/measurements?tz=' + tz, headers: { authorization: 'Bearer ' + jwt, 'if-none-match': tag },
+  });
+  const empty = await read();
+  expect(empty.json()).toEqual([]);
+  expect(empty.headers['x-vtt-last-sync']).toBeUndefined();
+  expect((await poll(String(empty.headers.etag))).statusCode).toBe(304);
+  const d = await restricted();
+  expect((await putSession(app, d, row, 2)).statusCode).toBe(200);
+  const loaded = await poll(String(empty.headers.etag));
+  const tag = String(loaded.headers.etag);
+  const receipt = (await prisma.desktopSessionVersion.findFirstOrThrow()).receivedAt.toISOString();
+  expect(loaded.statusCode).toBe(200);
+  expect(loaded.headers['x-vtt-last-sync']).toBe(receipt);
+  expect(loaded.headers['cache-control']).toBe('private, no-store');
+  expect(loaded.json()).toHaveLength(2);
+  const utc = await poll(tag, 'UTC');
+  expect(utc.statusCode).toBe(200);
+  expect(utc.json()).toHaveLength(1);
+  expect(utc.headers.etag).not.toBe(tag);
+
+  // A replay and an older upload do not change the current view or its timestamp.
+  expect((await putSession(app, d, row, 2)).statusCode).toBe(200);
+  expect((await putSession(app, d, row, 1)).statusCode).toBe(200);
+  const unchanged = await poll(tag);
+  expect(unchanged.statusCode).toBe(304);
+  expect(unchanged.body).toBe('');
+  expect(unchanged.headers.etag).toBe(tag);
+  expect(unchanged.headers['x-vtt-last-sync']).toBe(receipt);
+  const forbidden = await app.inject({ url: '/api/vtt/measurements?tz=Asia%2FSeoul', headers: { 'if-none-match': tag } });
+  expect(forbidden.statusCode).toBe(401);
+  expect(forbidden.headers['x-vtt-last-sync']).toBeUndefined();
+  expect(forbidden.headers.etag).toBeUndefined();
+
+  expect((await deviceCall(app, d, 'PUT', '/api/desktop/sessions/test/versions/3', { deleted: true })).statusCode).toBe(200);
+  const hidden = await poll(tag);
+  expect(hidden.statusCode).toBe(200);
+  expect(hidden.json()).toEqual([]);
+  const deletion = await prisma.desktopSessionVersion.findFirstOrThrow({ where: { version: 3 } });
+  expect(hidden.headers['x-vtt-last-sync']).toBe(deletion.receivedAt.toISOString());
+  expect(hidden.headers.etag).not.toBe(tag);
+  expect((await putSession(app, d, row, 4)).statusCode).toBe(200);
+  expect((await poll(String(hidden.headers.etag))).json()).toHaveLength(2);
+  expect(await prisma.timeEntry.count()).toBe(0);
 });

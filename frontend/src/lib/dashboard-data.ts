@@ -21,6 +21,7 @@ import {
 } from 'date-fns';
 import { toZonedTime, fromZonedTime } from 'date-fns-tz';
 import { de } from 'date-fns/locale/de';
+import type { Measurement } from './measurements';
 
 export interface TimeEntry {
   id: string;
@@ -33,6 +34,7 @@ export interface TimeEntry {
   externalId: string | null;
   desktopAgentMs?: number;
   desktopMixed?: boolean;
+  desktopClaims?: { sessionId: string; ms: number; pieces: { start: number; end: number }[] }[];
   startTime?: string | null;
   endTime?: string | null;
 }
@@ -248,6 +250,7 @@ function safeToZoned(date: Date, timezone: string): Date {
 }
 
 export interface DashboardMetrics {
+  measured: { rows: Measurement[]; total: number; today: number; week: number };
   scopedEntries: ParsedTimeEntry[];
   filteredEntries: ParsedTimeEntry[];
   totalHoursFiltered: number;
@@ -273,7 +276,8 @@ export function buildDashboardMetrics(
   excludedSources: readonly string[],
   filterProject: string,
   timezone: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  measurements: readonly Measurement[] = []
 ): DashboardMetrics {
   const entries: readonly ParsedTimeEntry[] =
     rawEntries.length > 0 && 'dateMs' in rawEntries[0]
@@ -360,48 +364,81 @@ export function buildDashboardMetrics(
       filteredEntries.push(entry);
       totalHoursFiltered += dur;
 
-      const dateKey = entry.localDateKey;
-      let dayStat = dayMap.get(dateKey);
-      if (!dayStat) {
-        const dateObj = new Date(ms);
-        dayStat = {
-          dateStr: dateKey,
-          displayDate: formatLocalShortDate(dateObj),
-          totalHours: 0,
-          togglHours: 0,
-          tempoHours: 0,
-          manualHours: 0,
-          clockifyHours: 0,
-          desktopHours: 0,
-          desktopPersonalHours: 0,
-          desktopAgentHours: 0,
-          desktopMixedHours: 0,
-          projects: [],
-          isWeekend: isWeekend(dateObj),
-        };
-        dayMap.set(dateKey, dayStat);
-      }
+      addToChart(entry.localDateKey, dur, entry);
+    }
+  }
 
-      dayStat.totalHours += dur;
-      if (entry.source === 'TOGGL') dayStat.togglHours += dur;
-      else if (entry.source === 'TEMPO') dayStat.tempoHours += dur;
-      else if (entry.source === 'MANUAL') dayStat.manualHours += dur;
-      else if (entry.source === 'CLOCKIFY') dayStat.clockifyHours += dur;
-      else if (entry.source === 'DESKTOP') {
-        dayStat.desktopHours += dur;
-        if (entry.desktopMixed) dayStat.desktopMixedHours += dur;
-        else {
-          const agentMs = entry.desktopAgentMs ?? 0;
-          const agent = agentMs > 0 && agentMs <= Math.round(dur * 3_600_000)
-            ? Math.min(dur, agentMs / 3_600_000) : 0;
-          dayStat.desktopAgentHours += agent;
-          dayStat.desktopPersonalHours += dur - agent;
-        }
-      }
+  // VTT shares already belong to a calendar day in the selected time zone.
+  // They contribute only to the display. Never put them in either ledger array
+  // or the amount used by PDF/CSV, editing and bulk actions.
+  const measured: DashboardMetrics['measured'] = { rows: [], total: 0, today: 0, week: 0 };
+  if (measurements.length && !excludedSet?.has('DESKTOP')) {
+    const from = toLocalDateKey(dateRange.start);
+    const to = toLocalDateKey(dateRange.end);
+    const today = toLocalDateKey(nowInTz);
+    const monday = toLocalDateKey(startOfWeek(nowInTz, { weekStartsOn: 1 }));
+    const sunday = toLocalDateKey(endOfWeek(nowInTz, { weekStartsOn: 1 }));
+    const comparisonDay = toLocalDateKey(fourWeeksAgo);
+    const comparisonStart = toLocalDateKey(compWeekStart);
+    for (const row of measurements) {
+      if (filterProject !== 'ALL' && row.project !== filterProject) continue;
+      const hours = row.ms / 3_600_000;
+      if (row.day === comparisonDay) dailyCompHours += hours;
+      if (row.day >= comparisonStart && row.day <= comparisonDay) weeklyCompHours += hours;
+      if (row.day === today) measured.today += hours;
+      if (row.day >= monday && row.day <= sunday) measured.week += hours;
+      if (!isAllPreset && (row.day < from || row.day > to)) continue;
+      measured.rows.push(row);
+      measured.total += hours;
+      addToChart(row.day, hours, {
+        source: 'DESKTOP', project: row.project, desktopAgentMs: row.actor === 'agent' ? row.ms : 0,
+      });
+    }
+    if (datePreset === 'WEEK' || datePreset === 'LAST_WEEK') measured.week = measured.total;
+  }
 
-      if (entry.project && !dayStat.projects.includes(entry.project)) {
-        dayStat.projects.push(entry.project);
+  function addToChart(dateKey: string, dur: number,
+    point: Pick<TimeEntry, 'project' | 'source' | 'desktopAgentMs' | 'desktopMixed'>) {
+    let dayStat = dayMap.get(dateKey);
+    if (!dayStat) {
+      const dateObj = new Date(dateKey + 'T00:00:00');
+      dayStat = {
+        dateStr: dateKey,
+        displayDate: formatLocalShortDate(dateObj),
+        totalHours: 0,
+        togglHours: 0,
+        tempoHours: 0,
+        manualHours: 0,
+        clockifyHours: 0,
+        desktopHours: 0,
+        desktopPersonalHours: 0,
+        desktopAgentHours: 0,
+        desktopMixedHours: 0,
+        projects: [],
+        isWeekend: isWeekend(dateObj),
+      };
+      dayMap.set(dateKey, dayStat);
+    }
+
+    dayStat.totalHours += dur;
+    if (point.source === 'TOGGL') dayStat.togglHours += dur;
+    else if (point.source === 'TEMPO') dayStat.tempoHours += dur;
+    else if (point.source === 'MANUAL') dayStat.manualHours += dur;
+    else if (point.source === 'CLOCKIFY') dayStat.clockifyHours += dur;
+    else if (point.source === 'DESKTOP') {
+      dayStat.desktopHours += dur;
+      if (point.desktopMixed) dayStat.desktopMixedHours += dur;
+      else {
+        const agentMs = point.desktopAgentMs ?? 0;
+        const agent = agentMs > 0 && agentMs <= Math.round(dur * 3_600_000)
+          ? Math.min(dur, agentMs / 3_600_000) : 0;
+        dayStat.desktopAgentHours += agent;
+        dayStat.desktopPersonalHours += dur - agent;
       }
+    }
+
+    if (point.project && !dayStat.projects.includes(point.project)) {
+      dayStat.projects.push(point.project);
     }
   }
 
@@ -436,6 +473,7 @@ export function buildDashboardMetrics(
       : hoursThisWeekCalc;
 
   return {
+    measured,
     scopedEntries,
     filteredEntries,
     totalHoursFiltered,

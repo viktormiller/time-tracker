@@ -85,13 +85,29 @@ export function measurementDays(row: Measurement, timezone: string) {
 }
 
 /** Owner-only projection. Never expose the payload, notes or device information. */
-export async function listMeasurements(prisma: PrismaClient, timezone: string) {
+export async function listMeasurements(prisma: Pick<PrismaClient, 'desktopSession'>, timezone: string) {
   const rows = await prisma.desktopSession.findMany({
     where: { state: 'stopped', deletedAt: null },
     select: { id: true, actorKind: true, startedAt: true, totalMs: true, payload: true },
     orderBy: [{ startedAt: 'asc' }, { id: 'asc' }],
   });
   return rows.flatMap(row => measurementDays(row, timezone));
+}
+
+/** Use the same snapshot for the validator, receipt time and visible rows.
+ * A hide has a change number too. Stale uploads kept only in history do not.
+ * Unchanged polls need only the indexed version lookup. */
+export function readMeasurementFeed(prisma: PrismaClient, timezone: string, validator?: string) {
+  return prisma.$transaction(async tx => {
+    const latest = await tx.desktopSessionVersion.findFirst({
+      where: { change: { not: null } },
+      orderBy: { change: 'desc' },
+      select: { change: true, receivedAt: true },
+    });
+    const etag = `W/"vtt-1-${encodeURIComponent(timezone)}-${latest?.change ?? 0}"`;
+    const rows = validator === etag ? null : await listMeasurements(tx, timezone);
+    return { etag, lastSync: latest?.receivedAt.toISOString(), rows };
+  }, { isolationLevel: 'RepeatableRead' });
 }
 
 /** Split only amounts attributable to agents in the immutable approved snapshot.
@@ -102,20 +118,32 @@ export async function withDesktopShares(prisma: PrismaClient, entries: TimeEntry
   if (!ids.length) return entries;
   const rows = await prisma.desktopBooking.findMany({
     where: { timeEntryId: { in: ids }, kind: 'booking' },
-    select: { timeEntryId: true, durationMs: true, amountRule: true, snapshot: true },
+    select: {
+      timeEntryId: true, durationMs: true, amountRule: true, snapshot: true,
+      claims: { select: { sessionId: true, ms: true, pieces: { select: { start: true, end: true } } } },
+    },
   });
   const bookings = new Map(rows.map(r => [r.timeEntryId, r]));
   return entries.map(entry => {
     const b = bookings.get(entry.id);
     if (!b) return entry;
+    // Return only the links and ranges attached to these exact ledger rows.
+    // Their measured duration can differ from the amount approved for billing.
+    const linked = {
+      ...entry,
+      desktopClaims: b.claims.map(c => ({
+        sessionId: c.sessionId, ms: Number(c.ms),
+        pieces: c.pieces.map(p => ({ start: p.start.getTime(), end: p.end.getTime() })),
+      })),
+    };
     const { person_ms: person, agent_ms: agent } = object(object(b.snapshot).figures);
     if (typeof agent !== 'number' || typeof person !== 'number' ||
         !Number.isSafeInteger(agent) || agent <= 0 || !Number.isSafeInteger(person) || person < 0 ||
-        Number(b.durationMs) !== Math.round(entry.duration * 3_600_000)) return entry;
-    if (!person) return { ...entry, desktopAgentMs: Number(b.durationMs) };
+        Number(b.durationMs) !== Math.round(entry.duration * 3_600_000)) return linked;
+    if (!person) return { ...linked, desktopAgentMs: Number(b.durationMs) };
     if (b.amountRule === 'sum' && agent + person === Number(b.durationMs)) {
-      return { ...entry, desktopAgentMs: agent };
+      return { ...linked, desktopAgentMs: agent };
     }
-    return { ...entry, desktopMixed: true };
+    return { ...linked, desktopMixed: true };
   });
 }
