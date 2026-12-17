@@ -1277,7 +1277,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
               </div>
 
               <DashboardTable
-                key={JSON.stringify([catalogFilter, excludedSources, selectedDay, timezone, dateRange])}
                 entries={filteredEntries} day={selectedDay}
                 timezone={timezone} jiraBaseUrl={jiraBaseUrl} onClearDay={() => setSelectedDay(null)}
                 onEdit={setEditingEntry} onDelete={deleteEntry} onDeleteSelected={deleteSelectedEntries}

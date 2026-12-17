@@ -16,7 +16,7 @@ const JIRA_KEY_REGEX = /^([A-Z][A-Z0-9_]*-\d+)/;
  */
 export function ProjectCell({ project, label, source, jiraBaseUrl }: Props) {
   // Only process Tempo entries for Jira links
-  const match = source === 'TEMPO' && jiraBaseUrl && project.match(JIRA_KEY_REGEX);
+  const match = source === 'TEMPO' && jiraBaseUrl && project ? project.match(JIRA_KEY_REGEX) : null;
   if (!match) {
     return <span className="font-medium text-gray-800 dark:text-gray-200">{label || project || '-'}</span>;
   }

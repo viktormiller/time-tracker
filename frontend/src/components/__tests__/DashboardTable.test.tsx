@@ -75,11 +75,13 @@ test('the project column sorts by the text it shows', () => {
     { ...tempo, id: 'a', source: 'TOGGL', project: 'Zebra', catalogProject: null },
     { ...tempo, id: 'b', source: 'TOGGL', project: 'raw', catalogProject: 'Alpha' },
     { ...tempo, id: 'c', source: 'TOGGL', project: '', catalogProject: undefined },
+    // The backend stores a missing project as null.
+    { ...tempo, id: 'd', project: null as unknown as string, catalogProject: undefined },
   ], 'UTC');
   render(<DashboardTable {...props} day={null} entries={entries} />);
   fireEvent.click(screen.getByRole('button', { name: 'Projekt' }));
   const shown = Array.from(screen.getByRole('table').querySelectorAll('tbody tr'), row => row.children[3].textContent);
-  expect(shown).toEqual(['-', 'Alpha', 'Zebra']);
+  expect(shown).toEqual(['-', '-', 'Alpha', 'Zebra']);
 });
 
 test('a poll with the same rows keeps selection and sort', () => {
@@ -90,6 +92,9 @@ test('a poll with the same rows keeps selection and sort', () => {
   rerender(<DashboardTable {...props} entries={[...props.entries]} />);
   expect(screen.getByText('1 löschen')).toBeVisible();
   expect(screen.getByRole('table').querySelector('tbody tr')).toHaveTextContent('VTT Desktop · Agent');
+  // Picking another day or clearing it keeps the chosen sort, as before the rebuild.
+  rerender(<DashboardTable {...props} day={null} />);
+  expect(screen.getByRole('table').querySelector('tbody tr')).toHaveTextContent('0.50 h');
 });
 
 test('headline and empty state', () => {

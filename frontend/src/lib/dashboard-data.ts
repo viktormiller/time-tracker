@@ -461,8 +461,9 @@ export function sortAndFilterTableEntries<T extends Pick<ParsedTimeEntry,
       cmp = a.duration - b.duration;
     } else {
       // The project column sorts by the text the table shows.
-      const strA = (key === 'project' ? a.catalogProject || a.project : a[key] ?? '').toLowerCase();
-      const strB = (key === 'project' ? b.catalogProject || b.project : b[key] ?? '').toLowerCase();
+      // Imported and manual entries may come without a project or description.
+      const strA = ((key === 'project' ? a.catalogProject || a.project : a[key]) || '').toLowerCase();
+      const strB = ((key === 'project' ? b.catalogProject || b.project : b[key]) || '').toLowerCase();
       cmp = strA < strB ? -1 : strA > strB ? 1 : 0;
     }
     if (cmp !== 0) return cmp * dir;
