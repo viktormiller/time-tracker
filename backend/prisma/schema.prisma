@@ -133,6 +133,7 @@ model Client {
   createdAt  DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt  DateTime  @updatedAt @db.Timestamptz(6)
   projects   Project[]
+  importMappings ImportMapping[]
 }
 
 model Project {
@@ -156,18 +157,22 @@ model CatalogState {
 }
 
 // Owner-set rule that assigns imported entries (by provider and project text)
-// to a catalog project. Imported TimeEntry rows are never changed.
+// to exactly one project OR client (ImportMapping_one_target). A project's
+// client is derived from the catalog. Imported TimeEntry rows are never changed.
 model ImportMapping {
   id         String   @id @default(uuid())
   source     String   // "TEMPO" | "TOGGL" | "CLOCKIFY"
   matchValue String   // Tempo: Jira project key; Toggl/Clockify: whole project text
-  projectId  String
-  project    Project  @relation(fields: [projectId], references: [id])
+  projectId  String?
+  project    Project? @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  clientId   String?
+  client     Client?  @relation(fields: [clientId], references: [id], onDelete: Restrict)
   createdAt  DateTime @default(now()) @db.Timestamptz(6)
   updatedAt  DateTime @updatedAt @db.Timestamptz(6)
 
   @@unique([source, matchValue])
   @@index([projectId])
+  @@index([clientId])
 }
 
 // One record per Mac running the desktop timer service. macId is bound by the

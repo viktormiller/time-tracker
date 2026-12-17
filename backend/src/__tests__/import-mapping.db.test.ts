@@ -39,6 +39,93 @@ describe('Import mapping', () => {
     });
   }
 
+  test('dashboard resolves only explicit mappings and never rewrites ledger rows', async () => {
+    const work = await makeProject();
+    const other = await makeProject('OTHER');
+    const tempo = await entry('TEMPO', 'WORK-42 - Original', 1);
+    const toggl = await entry('TOGGL', ' Website ', 2);
+    const clockify = await entry('CLOCKIFY', 'Website', 3);
+    const unknown = await entry('TOGGL', 'Client WORK', 4);
+    const manual = await entry('MANUAL', 'Website', 5);
+    const empty = await entry('TOGGL', null, 6);
+    const before = await prisma.timeEntry.findMany({ orderBy: { id: 'asc' } });
+    const plain = (await call('GET', '/api/stats')).json();
+    for (const [source, match_value, project_id] of [
+      ['TEMPO', 'WORK', work.id], ['TOGGL', 'Website', work.id], ['CLOCKIFY', 'Website', other.id],
+    ]) {
+      expect((await call('PUT', '/api/import-mapping/rules', { source, match_value, project_id })).statusCode).toBe(200);
+    }
+    const dashboard = async () => {
+      const response = await call('GET', '/api/stats?desktop=actors');
+      expect(response.statusCode).toBe(200);
+      return new Map(response.json().map((row: { id: string }) => [row.id, row]));
+    };
+    const data = await dashboard();
+    const linked = { client: 'Client WORK', projectKey: 'WORK', catalogProject: 'Project WORK' };
+    expect(data.get(tempo.id)).toMatchObject({ ...linked, project: tempo.project });
+    expect(data.get(toggl.id)).toMatchObject({ ...linked, project: toggl.project });
+    expect(data.get(clockify.id)).toMatchObject({ client: 'Client OTHER', projectKey: 'OTHER' });
+    for (const row of [unknown, manual, empty]) {
+      expect(data.get(row.id)).not.toHaveProperty('client');
+      expect(data.get(row.id)).toMatchObject({ project: row.project });
+    }
+    await call('PUT', '/api/import-mapping/rules', { source: 'TOGGL', match_value: 'Website', project_id: other.id });
+    expect((await dashboard()).get(toggl.id)).toMatchObject({ client: 'Client OTHER', project: toggl.project });
+    expect((await call('GET', '/api/stats')).json()).toEqual(plain);
+    expect(await prisma.timeEntry.findMany({ orderBy: { id: 'asc' } })).toEqual(before);
+  });
+
+  test('client-only rules are reversible, source-specific and never fabricate project hours', async () => {
+    const project = await makeProject('SHOP');
+    const client = await prisma.client.create({ data: { name: 'Client without projects' } });
+    const old = await entry('TOGGL', 'Shop work', 1.5);
+    const other = await entry('CLOCKIFY', 'Shop work', 2);
+    const source = { source: 'TOGGL', match_value: 'Shop work' };
+    const rule = { ...source, client_id: client.id };
+    const url = '/api/import-mapping/rules';
+    const response = await call('PUT', url, rule);
+    expect(response.statusCode).toBe(200);
+    const { id } = response.json();
+    expect((await call('GET', url)).json()).toEqual([{ ...rule, id, project_id: null }]);
+    expect((await call('GET', '/api/import-mapping/unmapped')).json()).toMatchObject([{ source: 'CLOCKIFY' }]);
+    const hoursUrl = '/api/import-mapping/hours?from=2026-11-01&to=2026-11-30';
+    expect((await call('GET', hoursUrl)).json()).toEqual([]);
+    const future = await entry('TOGGL', 'Shop work', 1);
+    const read = async () => (await call('GET', '/api/stats?desktop=actors')).json() as Array<{
+      id: string; client?: string; catalogProject?: string | null;
+    }>;
+    const dashboard = await read();
+    expect(dashboard.filter(r => r.client === client.name).map(r => r.id).sort()).toEqual([old.id, future.id].sort());
+    expect(dashboard.find(r => r.id === old.id)).toMatchObject({ project: old.project, catalogProject: null });
+    expect(dashboard.find(r => r.id === other.id)).not.toHaveProperty('client');
+    const toProject = await call('PUT', url, { ...source, project_id: project.id });
+    expect(toProject.json()).toEqual({ id, ...source, project_id: project.id });
+    expect((await call('GET', hoursUrl)).json()).toEqual([
+      { project_id: project.id, hours: 2.5, by_source: { TOGGL: 2.5 } },
+    ]);
+    expect((await read()).find(r => r.id === old.id)).toMatchObject({ client: 'Client SHOP', catalogProject: project.name });
+    expect((await call('PUT', url, rule)).json()).toEqual({ ...rule, id, project_id: null });
+    expect(await prisma.importMapping.count()).toBe(1);
+    expect((await call('DELETE', url + '/' + id)).statusCode).toBe(200);
+    expect((await read()).every(r => !r.client)).toBe(true);
+    expect(await prisma.timeEntry.findMany()).toEqual(expect.arrayContaining([old, other, future]));
+  });
+
+  test('both API and database require a single valid target', async () => {
+    const project = await makeProject();
+    const input = { source: 'TEMPO', match_value: 'WORK' };
+    const url = '/api/import-mapping/rules';
+    for (const invalid of [{}, { client_id: '  ' }, { project_id: project.id, client_id: project.clientId }]) {
+      expect((await call('PUT', url, { ...input, ...invalid })).statusCode).toBe(400);
+    }
+    expect((await call('PUT', url, { ...input, client_id: 'unknown' })).statusCode).toBe(404);
+    for (const invalid of [{}, { projectId: project.id, clientId: project.clientId }]) {
+      await expect(prisma.importMapping.create({ data: { source: 'TEMPO', matchValue: 'WORK', ...invalid } }))
+        .rejects.toThrow(/ImportMapping_one_target/);
+    }
+    expect(await prisma.importMapping.count()).toBe(0);
+  });
+
   test('unmapped lists each Tempo key once with its totals', async () => {
     await entry('TEMPO', 'WORK-1 - Webshop', 1.5);
     await entry('TEMPO', 'WORK-2', 2);

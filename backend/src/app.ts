@@ -1,4 +1,4 @@
-import { readMeasurementFeed, withDesktopShares } from './services/desktop-dashboard.service';
+import { readMeasurementFeed, dashboardEntries } from './services/desktop-dashboard.service';
 import { isValidTimeZone } from './utils/booking-day';
 import { providerCredentialRoutes } from './routes/provider-credentials.routes';
 import { ProviderFactory } from './providers/provider.factory';
@@ -191,7 +191,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
         orderBy: { date: 'desc' }
       });
 
-      return request.query.desktop === 'actors' ? withDesktopShares(prisma, entries) : entries;
+      return request.query.desktop === 'actors' ? dashboardEntries(prisma, entries) : entries;
     });
 
     // Helper: detect CSV adapter from filename/content

@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient, type DesktopSession, type TimeEntry } from '@prisma/client';
 import { dayOf, dayRange } from '../utils/booking-day';
 import { parseIsoTimestamp } from '../schemas/desktop.schema';
+import { matchValueFor } from './import-mapping.service';
 
 type Measurement = Pick<DesktopSession, 'id' | 'payload' | 'actorKind' | 'totalMs' | 'startedAt'>;
 type Range = { start: number; end: number; reviewed?: true };
@@ -110,32 +111,46 @@ export function readMeasurementFeed(prisma: PrismaClient, timezone: string, vali
   }, { isolationLevel: 'RepeatableRead' });
 }
 
-/** Split only amounts attributable to agents in the immutable approved snapshot.
- * Coverage and manual overrides have no meaningful split when both actors worked.
- */
-export async function withDesktopShares(prisma: PrismaClient, entries: TimeEntry[]) {
+const projectSelect = { key: true, name: true, client: { select: { name: true } } } as const;
+
+/** Resolve the catalog for display only. Keep the original project text for
+ * imports, Jira links, editing and exports, even when a rule changes. */
+export async function dashboardEntries(prisma: PrismaClient, entries: TimeEntry[]) {
   const ids = entries.filter(e => e.source === 'DESKTOP').map(e => e.id);
-  if (!ids.length) return entries;
-  const rows = await prisma.desktopBooking.findMany({
-    where: { timeEntryId: { in: ids }, kind: 'booking' },
-    select: {
-      timeEntryId: true, durationMs: true, amountRule: true, snapshot: true,
-      claims: { select: { sessionId: true, ms: true, pieces: { select: { start: true, end: true } } } },
-    },
-  });
+  const [rules, rows] = await Promise.all([
+    prisma.importMapping.findMany({
+      select: { source: true, matchValue: true, project: { select: projectSelect }, client: { select: { name: true } } },
+    }),
+    ids.length ? prisma.desktopBooking.findMany({
+      where: { timeEntryId: { in: ids }, kind: 'booking' },
+      select: {
+        timeEntryId: true, durationMs: true, amountRule: true, snapshot: true,
+        project: { select: projectSelect },
+        claims: { select: { sessionId: true, ms: true, pieces: { select: { start: true, end: true } } } },
+      },
+    }) : [],
+  ]);
+  const mapping = new Map(rules.map(r => [r.source + '\0' + r.matchValue, r]));
   const bookings = new Map(rows.map(r => [r.timeEntryId, r]));
   return entries.map(entry => {
     const b = bookings.get(entry.id);
-    if (!b) return entry;
+    const match = matchValueFor(entry.source, entry.project);
+    const rule = match ? mapping.get(entry.source + '\0' + match) : undefined;
+    const project = b?.project ?? rule?.project;
+    const display = project ? {
+      ...entry, client: project.client.name, catalogProject: project.name, projectKey: project.key,
+    } : rule?.client ? { ...entry, client: rule.client.name, catalogProject: null } : entry;
+    if (!b) return display;
     // Return only the links and ranges attached to these exact ledger rows.
     // Their measured duration can differ from the amount approved for billing.
     const linked = {
-      ...entry,
+      ...display,
       desktopClaims: b.claims.map(c => ({
         sessionId: c.sessionId, ms: Number(c.ms),
         pieces: c.pieces.map(p => ({ start: p.start.getTime(), end: p.end.getTime() })),
       })),
     };
+    // Only the approved snapshot can attribute a booked amount to agents.
     const { person_ms: person, agent_ms: agent } = object(object(b.snapshot).figures);
     if (typeof agent !== 'number' || typeof person !== 'number' ||
         !Number.isSafeInteger(agent) || agent <= 0 || !Number.isSafeInteger(person) || person < 0 ||

@@ -67,10 +67,11 @@ test('assigning an unmapped name saves a rule', async () => {
   mocked.put.mockResolvedValue({ data: {} });
   render(<Projects onBack={() => {}} />);
   await userEvent.click(screen.getByRole('tab', { name: 'Import-Zuordnung' }));
-  expect(await screen.findByText('Importierte Namen ohne Projekt')).toBeInTheDocument();
+  expect(await screen.findByText('Importierte Namen ohne Zuordnung')).toBeInTheDocument();
+  await userEvent.selectOptions(await screen.findByLabelText('Kunde für Intranet'), 'c1');
   const select = await screen.findByLabelText('Projekt für Intranet');
   const save = screen.getByRole('button', { name: 'Regel für Intranet speichern' });
-  expect(save).toBeDisabled();
+  expect(save).toBeEnabled();
   await userEvent.selectOptions(select, 'p1');
   expect(mocked.put).not.toHaveBeenCalled();
   await userEvent.click(save);
@@ -86,9 +87,10 @@ test('assigning an unmapped name saves a rule', async () => {
 test('the mapping select offers archived projects after the active ones', async () => {
   render(<Projects onBack={() => {}} />);
   await userEvent.click(screen.getByRole('tab', { name: 'Import-Zuordnung' }));
+  await userEvent.selectOptions(await screen.findByLabelText('Kunde für Intranet'), 'c1');
   const select = await screen.findByLabelText('Projekt für Intranet');
   const labels = within(select).getAllByRole('option').map((o) => o.textContent);
-  expect(labels).toEqual(['Projekt wählen', 'WEB Website', 'OLD Legacy (archiviert)']);
+  expect(labels).toEqual(['Ohne Projekt', 'WEB Website', 'OLD Legacy (archiviert)']);
 });
 
 test('a duplicate client name shows the server message, not the key text', async () => {
@@ -223,4 +225,45 @@ test('a failed switch shows the error at the client', async () => {
   mocked.patch.mockRejectedValue({});
   await userEvent.click(within(header).getByRole('button', { name: 'Tempo' }));
   expect(await within(header).findByText('Die Einstellung konnte nicht gespeichert werden.')).toBeInTheDocument();
+});
+
+test('a direct client assignment does not invent a project or save before confirmation', async () => {
+  mocked.put.mockResolvedValue({ data: {} });
+  render(<Projects onBack={() => {}} />);
+  await userEvent.click(screen.getByRole('tab', { name: 'Import-Zuordnung' }));
+  const save = await screen.findByLabelText('Regel für Intranet speichern');
+  expect(save).toBeDisabled();
+  expect(screen.getByLabelText('Projekt für Intranet')).toBeDisabled();
+  await userEvent.selectOptions(screen.getByLabelText('Kunde für Intranet'), 'c1');
+  expect(screen.getByLabelText('Projekt für Intranet')).toHaveValue('');
+  expect(mocked.put).not.toHaveBeenCalled();
+  await userEvent.click(save);
+  expect(mocked.put).toHaveBeenCalledWith('/api/import-mapping/rules',
+    { source: 'TOGGL', match_value: 'Intranet', client_id: 'c1' });
+});
+
+test('editing a rule resets the project on customer change and replaces it in one request', async () => {
+  const base = mocked.get.getMockImplementation()!;
+  mocked.get.mockImplementation(async (url: string, cfg?: AxiosRequestConfig) => {
+    if (url === '/api/catalog') return { data: { ...catalog, clients: [
+      ...catalog.clients, { id: 'c2', name: 'Beta', archived: false, booked_in: 'VTT' },
+    ] } };
+    if (url === '/api/import-mapping/rules') return { data: [
+      { id: 'r1', source: 'TEMPO', match_value: 'WORK', project_id: 'p1' },
+    ] };
+    return base(url, cfg);
+  });
+  mocked.put.mockResolvedValue({ data: {} });
+  render(<Projects onBack={() => {}} />);
+  await userEvent.click(screen.getByRole('tab', { name: 'Import-Zuordnung' }));
+  await userEvent.click(await screen.findByLabelText('Regel WORK bearbeiten'));
+  const project = screen.getByLabelText('Projekt für WORK');
+  expect(project).toHaveValue('p1');
+  await userEvent.selectOptions(screen.getByLabelText('Kunde für WORK'), 'c2');
+  expect(project).toHaveValue('');
+  expect(within(project).getAllByRole('option')).toHaveLength(1);
+  await userEvent.click(screen.getByLabelText('Regel für WORK speichern'));
+  expect(mocked.put).toHaveBeenCalledWith('/api/import-mapping/rules',
+    { source: 'TEMPO', match_value: 'WORK', client_id: 'c2' });
+  expect(mocked.delete).not.toHaveBeenCalled();
 });

@@ -41,7 +41,7 @@ booking made in VTT Desktop creates one `TimeEntry` with source `DESKTOP`; a ski
 | Table | Purpose |
 | --- | --- |
 | `Client`, `Project`, `CatalogState` | Catalog of clients and projects handed to the timers. `Client.bookedIn` (`VTT` default, or `TEMPO`, enforced by a check) says where the client's time is booked; projects inherit it. Only `VTT` clients accept bookings. Project keys are 2 to 32 characters (`A-Z`, `0-9`, `-`, starting with a letter), stored upper case, unique. Every catalog write bumps `CatalogState.version` in the same transaction. |
-| `ImportMapping` | Owner-set rules that assign imported entries to a catalog project: Tempo by Jira project key, Toggl and Clockify by the whole project text. Exact match only; imported rows are never changed. |
+| `ImportMapping` | Owner-set rules link imports to a client or a project. Tempo uses the Jira project key, Toggl and Clockify the trimmed project text. Matching is exact. Rules leave imported entries unchanged. |
 | `Device`, `DeviceToken` | One device per Mac. `macId` is bound by the first successful desktop request. Only the SHA-256 of a token is stored; a device has at most one active token. |
 | `DesktopSession`, `DesktopSessionVersion` | Newest state of each desktop session plus every version received. `change` numbers come from a sequence under an advisory lock, so they commit in order. |
 | `DesktopBooking` | One booking or skip per Mac-made booking id (the idempotency key): kind, day, time zone, project, amount rule, duration, description, the stored request snapshot and the `TimeEntry` of a booking. A row changes once, when a skip is undone (`undoneAt`, new `change`). |
@@ -56,6 +56,17 @@ Owner routes (JWT, under `/api`): `GET /catalog`, `POST /clients`,
 `GET /devices`, `POST /devices`, `POST /devices/:id/token`,
 `PATCH /devices/:id`, `POST /devices/:id/revoke`. The web app uses them in the
 Projects view and under Settings, Devices.
+
+`PUT /import-mapping/rules` requires `source`, `match_value` and exactly one of
+`client_id` or `project_id`. Project rules inherit the current catalog client.
+Client-only rules have no project and do not contribute to project totals.
+`GET /stats?desktop=actors` adds the resolved `client`, `catalogProject` (null
+for a client-only rule) and the project's `projectKey` when available. Each
+response preserves the original `project` text used for editing and exports.
+
+Apply `20261216115000_import_client_target` before using this API. A previous
+Prisma client expects every rule to have a project. Before rolling back to that
+version, check for client-only rules and preserve them in the rollback plan.
 
 Desktop routes (device token, under `/api/desktop`):
 

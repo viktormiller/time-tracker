@@ -32,7 +32,8 @@ export interface MappingRule {
   id: string;
   source: ImportSource;
   match_value: string;
-  project_id: string;
+  project_id: string | null;
+  client_id?: string;
 }
 
 export interface ProjectHours {
@@ -41,8 +42,11 @@ export interface ProjectHours {
   by_source: Partial<Record<ImportSource, number>>;
 }
 
-function present(row: { id: string; source: string; matchValue: string; projectId: string }): MappingRule {
-  return { id: row.id, source: row.source as ImportSource, match_value: row.matchValue, project_id: row.projectId };
+function present(row: { id: string; source: string; matchValue: string; projectId: string | null; clientId: string | null }): MappingRule {
+  return {
+    id: row.id, source: row.source as ImportSource, match_value: row.matchValue, project_id: row.projectId,
+    ...(row.clientId ? { client_id: row.clientId } : {}),
+  };
 }
 
 /** Totals per provider and project text, one grouped query (text is mapped to its match value in memory). */
@@ -84,26 +88,33 @@ export async function listRules(prisma: PrismaClient): Promise<MappingRule[]> {
   return rows.map(present);
 }
 
-/** Creates the rule for source and value, or points the existing one at another project. */
+/** A change of target replaces both columns together, retaining the rule ID. */
 export async function putRule(
   prisma: PrismaClient,
-  input: { source: ImportSource; matchValue: string; projectId: string }
+  input: { source: ImportSource; matchValue: string; projectId: string | null; clientId: string | null }
 ): Promise<MappingRule> {
-  const project = await prisma.project.findUnique({ where: { id: input.projectId } });
-  if (!project) throw new CatalogError(404, 'not_found', 'Project not found');
+  const { projectId, clientId } = input;
+  if (Boolean(projectId) === Boolean(clientId)) throw new CatalogError(400, 'validation', 'Expected one mapping target');
+  if (projectId && !await prisma.project.findUnique({ where: { id: projectId } })) {
+    throw new CatalogError(404, 'not_found', 'Project not found');
+  }
+  if (clientId && !await prisma.client.findUnique({ where: { id: clientId } })) {
+    throw new CatalogError(404, 'not_found', 'Client not found');
+  }
+  const target = { projectId, clientId };
   const where = { source_matchValue: { source: input.source, matchValue: input.matchValue } };
   try {
     return present(
       await prisma.importMapping.upsert({
         where,
         create: input,
-        update: { projectId: input.projectId },
+        update: target,
       })
     );
   } catch (e) {
     // Concurrent first writes of the same rule: the loser retries as an update.
     if ((e as { code?: string }).code === 'P2002') {
-      return present(await prisma.importMapping.update({ where, data: { projectId: input.projectId } }));
+      return present(await prisma.importMapping.update({ where, data: target }));
     }
     throw e;
   }

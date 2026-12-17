@@ -18,7 +18,11 @@ const putRuleSchema = z
   .object({
     source: z.enum(IMPORT_SOURCES, { message: 'source must be TEMPO, TOGGL or CLOCKIFY' }),
     match_value: z.string().trim().min(1, 'match_value is required'),
-    project_id: z.string().min(1, 'project_id is required'),
+    project_id: z.string().trim().min(1).optional(),
+    client_id: z.string().trim().min(1).optional(),
+  })
+  .refine(rule => Boolean(rule.project_id) !== Boolean(rule.client_id), {
+    message: 'Choose exactly one of project_id or client_id',
   })
   // Only values matchValueFor can produce: a rule for any other value would never match.
   .refine((rule) => rule.source !== 'TEMPO' || JIRA_KEY.test(rule.match_value), {
@@ -59,8 +63,10 @@ export default async function importMappingRoutes(fastify: FastifyInstance, opts
       if (!parsed.success) {
         throw new CatalogError(400, 'validation', parsed.error.issues.map((i) => i.message).join('; '));
       }
-      const { source, match_value, project_id } = parsed.data;
-      return await putRule(prisma, { source, matchValue: match_value, projectId: project_id });
+      const { source, match_value, project_id, client_id } = parsed.data;
+      return await putRule(prisma, {
+        source, matchValue: match_value, projectId: project_id ?? null, clientId: client_id ?? null,
+      });
     } catch (e) {
       return fail(reply, e);
     }

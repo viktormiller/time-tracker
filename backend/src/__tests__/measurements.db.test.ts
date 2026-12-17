@@ -82,7 +82,8 @@ test('the dashboard never exposes notes and never counts a measurement as an add
   const answer = await deviceCall(app, d, 'PUT', '/api/desktop/bookings/one', booking);
   expect(answer.statusCode).toBe(201);
   const stats = await ownerCall(app, jwt, 'GET', '/api/stats?desktop=actors');
-  expect(stats.json()).toMatchObject([{ source: 'DESKTOP', duration: 1, desktopAgentMs: 1800000 }]);
+  expect(stats.json()).toMatchObject([{ source: 'DESKTOP', duration: 1, desktopAgentMs: 1800000,
+    client: 'Example', projectKey: 'DEMO', catalogProject: 'Example', project: 'DEMO - Example' }]);
   expect(stats.json()[0].desktopClaims).toEqual(expect.arrayContaining(['id0', 'id1'].map(sessionId => ({
     sessionId, ms: 1800000,
     pieces: [{ start: Date.parse('2026-12-01T01:00:00Z'), end: Date.parse('2026-12-01T01:30:00Z') }],
