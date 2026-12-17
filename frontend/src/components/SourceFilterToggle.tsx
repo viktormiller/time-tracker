@@ -1,4 +1,5 @@
-import { Filter } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Check } from 'lucide-react';
 
 interface SourceFilterToggleProps {
   /** Sources that are hidden; empty = all visible */
@@ -44,10 +45,35 @@ export function SourceFilterToggle({ value, onChange }: SourceFilterToggleProps)
     onChange(value.includes(source) ? value.filter(v => v !== source) : [...value, source]);
   };
 
+  const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const active = SOURCES.filter(s => !value.includes(s.value));
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: MouseEvent) => {
+      if (!container.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', outside);
+    return () => document.removeEventListener('mousedown', outside);
+  }, [open]);
+
   return (
-    <div className="flex items-center gap-2 min-w-0">
-      <Filter size={16} className="text-gray-400 dark:text-gray-500 flex-shrink-0" />
-      <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 p-1 min-h-10">
+    <div ref={container} className="relative" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    }} onKeyDown={event => {
+      if (event.key === 'Escape') { setOpen(false); trigger.current?.focus(); }
+    }}>
+      <button type="button" ref={trigger} aria-expanded={open} onClick={() => setOpen(!open)}
+        title={active.map(s => s.label).join(', ') || 'Alle Quellen ausgeblendet'}
+        className="flex h-10 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-gray-200 bg-gray-50 px-3 text-sm font-medium text-gray-700 hover:border-gray-300 focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:border-gray-500">
+        <span className="flex gap-1">{active.map(s =>
+          <span aria-hidden key={s.value} className={'size-1.5 rounded-full ' + s.dotClass} />)}</span>
+        Quellen {active.length}/{SOURCES.length}
+        <ChevronDown size={14} className="text-gray-400" />
+      </button>
+      {open && <div role="group" aria-label="Quellen auswählen"
+        className="source-options absolute top-full z-50 mt-2 grid w-52 gap-1 rounded-lg border border-gray-200 bg-white p-2 shadow-xl dark:border-gray-600 dark:bg-gray-800">
         {SOURCES.map(({ value: v, label, activeClass, dotClass }) => {
           const isVisible = !value.includes(v);
           return (
@@ -57,7 +83,7 @@ export function SourceFilterToggle({ value, onChange }: SourceFilterToggleProps)
               onClick={() => toggle(v)}
               aria-pressed={isVisible}
               title={isVisible ? `${label} ausblenden` : `${label} einblenden`}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 ${
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 ${
                 isVisible
                   ? activeClass
                   : 'border-transparent text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600/60 line-through opacity-70'
@@ -69,10 +95,11 @@ export function SourceFilterToggle({ value, onChange }: SourceFilterToggleProps)
                 }`}
               />
               {label}
+              {isVisible && <Check className="ml-auto" size={14} />}
             </button>
           );
         })}
-      </div>
+      </div>}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { allCatalog } from '../catalog-filter';
 import { describe, it, expect } from 'vitest';
 import { format, parseISO } from 'date-fns';
 import { toZonedTime } from 'date-fns-tz';
@@ -85,7 +86,7 @@ describe('dashboard-data optimizations (equivalence & correctness)', () => {
     const now = new Date('2026-06-02T12:00:00.000Z');
 
     // In UTC, entry 1 is Jun 1, so hoursToday on Jun 2 = 4h
-    const utcMetrics = buildDashboardMetrics(entries, range, 'MONTH', [], 'ALL', 'UTC', now);
+    const utcMetrics = buildDashboardMetrics(entries, range, 'MONTH', [], allCatalog, 'UTC', now);
     expect(utcMetrics.hoursToday).toBe(4);
     expect(utcMetrics.totalHoursFiltered).toBe(12);
 
@@ -95,7 +96,7 @@ describe('dashboard-data optimizations (equivalence & correctness)', () => {
       range,
       'MONTH',
       [],
-      'ALL',
+      allCatalog,
       'Europe/Berlin',
       now
     );
@@ -154,7 +155,7 @@ it('counts a VTT booking once in the stack, day details and filtered totals', ()
   ];
   const run = (excluded: string[]) => buildDashboardMetrics(data,
     { start: new Date(2026, 11, 14), end: new Date(2026, 11, 14, 23, 59, 59) },
-    'CUSTOM', excluded, 'ALL', 'Asia/Seoul', new Date(date));
+    'CUSTOM', excluded, allCatalog, 'Asia/Seoul', new Date(date));
   const full = run([]);
   expect(full.totalHoursFiltered).toBe(3.25);
   expect(full.chartData).toMatchObject([{ desktopHours: 1.25, togglHours: 2, totalHours: 3.25 }]);
@@ -173,7 +174,7 @@ it('stacks the approved amount once for exact agent shares and non-additive book
     { ...base, id: 'other', duration: 1, source: 'TOGGL' },
   ];
   const { chartData } = buildDashboardMetrics(data,
-    { start: new Date(2026, 11, 15), end: new Date(2026, 11, 15, 23, 59, 59) }, 'CUSTOM', [], 'ALL', 'Asia/Seoul');
+    { start: new Date(2026, 11, 15), end: new Date(2026, 11, 15, 23, 59, 59) }, 'CUSTOM', [], allCatalog, 'Asia/Seoul');
   expect(chartData).toMatchObject([{ desktopPersonalHours: 1.5, desktopAgentHours: 0.5, desktopMixedHours: 1.25,
     desktopHours: 3.25, togglHours: 1, totalHours: 4.25 }]);
 });

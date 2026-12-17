@@ -16,12 +16,7 @@ import {
   RotateCw,
   XCircle,
   ChevronDown,
-  ArrowUpDown,
-  ArrowUp,
-  ArrowDown,
   MousePointerClick,
-  Trash2,
-  Pencil,
   Save,
   X,
   ChevronLeft,
@@ -36,7 +31,6 @@ import {
   Plus,
   Gauge,
   FolderKanban,
-  Lock,
   Menu,
   AlertTriangle,
   Timer,
@@ -45,6 +39,7 @@ import {
   format,
   parseISO,
   endOfMonth,
+  endOfDay,
   endOfQuarter,
   endOfYear,
   addDays,
@@ -58,15 +53,14 @@ import { de } from 'date-fns/locale/de';
 import type { DateRange } from './DateRangeCalendar';
 
 import { TimezoneSelector } from './TimezoneSelector';
-import { MeasurementDetails, MeasurementStatus } from './MeasurementDetails';
+import { DashboardTable } from './DashboardTable';
+import { allCatalog, catalogOptions } from '../lib/catalog-filter';
+import { MeasurementStatus } from './MeasurementDetails';
 import { useMeasurementFeed } from '../hooks/useMeasurementFeed';
-import { summarizeDays, unbookedMeasurements } from '../lib/measurements';
-import { ProjectCell } from './ProjectCell';
+import { unbookedMeasurements } from '../lib/measurements';
 import { getTimezone, setTimezone } from '../lib/timezone';
 import { getExcludedSources, setExcludedSources } from '../lib/source-filter';
 import { SourceFilterToggle } from './SourceFilterToggle';
-import { SourceBadge } from './SourceBadge';
-import { isLockedSource } from '../lib/sources';
 import { ProjectFilter } from './ProjectFilter';
 import { getHourLimits, type HourLimits } from '../lib/hour-limits';
 import { ThemeToggle } from './ThemeToggle';
@@ -75,15 +69,10 @@ import { calculateSourcePercentages } from '../lib/source-percentages';
 import { useToast } from '../hooks/useToast';
 import {
   type TimeEntry,
-  type ParsedTimeEntry,
-  type SortKey,
-  type SortDirection,
   type DatePreset,
   parseTimeEntries,
   getPresetRange,
   buildDashboardMetrics,
-  sortAndFilterTableEntries,
-  formatEntryDates,
   formatComparisonDate,
   formatComparisonRange,
 } from '../lib/dashboard-data';
@@ -170,7 +159,9 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   const [view, setView] = useState<'Übersicht' | 'Buchungen' | 'VTT-Messungen'>('Übersicht');
   const overview = view === 'Übersicht';
   const measurements = view === 'VTT-Messungen';
-  const [entries, setEntries] = useState<ParsedTimeEntry[]>([]);
+  const [rawEntries, setEntries] = useState<TimeEntry[]>([]);
+  const [ledgerState, setLedgerState] = useState<'initial' | 'ready' | 'failed'>('initial');
+  const statsRequest = useRef(0);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -184,14 +175,9 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   const [excludedSources, setExcludedSourcesState] = useState<string[]>(() =>
     getExcludedSources()
   );
-  const [filterProject, setFilterProject] = useState<string>('ALL');
+  const [catalogFilter, setCatalogFilter] = useState(allCatalog);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
-  const [sortConfig, setSortConfig] = useState<{
-    key: SortKey;
-    direction: SortDirection;
-  }>({ key: 'date', direction: 'desc' });
   const [editingEntry, setEditingEntry] = useState<TimeEntry | null>(null);
-  const [selectedEntries, setSelectedEntries] = useState<Set<string>>(() => new Set());
   const [previewData, setPreviewData] = useState<PreviewData | null>(null);
   const [previewFile, setPreviewFile] = useState<File | null>(null);
   const [showSyncModal, setShowSyncModal] = useState<'TOGGL' | 'TEMPO' | 'CLOCKIFY' | null>(null);
@@ -205,6 +191,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
 
   // Timezone, Jira config, and hour limits state
   const [timezone, setTimezoneState] = useState(() => getTimezone());
+  const entries = useMemo(() => parseTimeEntries(rawEntries, timezone), [rawEntries, timezone]);
   const [jiraBaseUrl, setJiraBaseUrl] = useState<string | null>(null);
   const [hourLimits, setHourLimitsState] = useState<HourLimits>(() => getHourLimits());
 
@@ -222,17 +209,19 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
 
   // --- API CALLS ---
   const fetchData = useCallback(async () => {
+    const request = ++statsRequest.current;
     setLoading(true);
     try {
       const res = await axios.get<TimeEntry[]>(`${API_URL}/stats?desktop=actors`);
-      if (Array.isArray(res.data)) {
-        setEntries(parseTimeEntries(res.data));
-        setSelectedEntries(new Set());
-      }
+      if (request !== statsRequest.current) return;
+      if (!Array.isArray(res.data)) throw new Error('Ungültige Buchungsdaten');
+      setEntries(res.data);
+      setLedgerState('ready');
     } catch (error) {
+      if (request === statsRequest.current) setLedgerState('failed');
       console.error('Fehler beim Laden:', error);
     } finally {
-      setLoading(false);
+      if (request === statsRequest.current) setLoading(false);
     }
   }, []);
 
@@ -243,12 +232,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
         await axios.delete(`${API_URL}/entries/${id}`);
         // Update state locally instead of refetching the entire /api/stats table
         setEntries((prev) => prev.filter((e) => e.id !== id));
-        setSelectedEntries((prev) => {
-          if (!prev.has(id)) return prev;
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
       } catch {
         toast.error('Fehler beim Löschen');
       }
@@ -256,42 +239,25 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
     [toast]
   );
 
-  const toggleEntrySelection = useCallback((id: string) => {
-    setSelectedEntries((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const deleteSelectedEntries = useCallback(async () => {
-    if (selectedEntries.size === 0) return;
-    if (!confirm(`Möchtest du ${selectedEntries.size} Einträge wirklich löschen?`)) return;
-    const idsToDelete = Array.from(selectedEntries);
+  const deleteSelectedEntries = useCallback(async (idsToDelete: string[]) => {
+    if (!idsToDelete.length || !confirm(`Möchtest du ${idsToDelete.length} Einträge wirklich löschen?`)) return;
     const idSet = new Set(idsToDelete);
     try {
       await axios.post(`${API_URL}/entries/bulk-delete`, { ids: idsToDelete });
       toast.success(`${idsToDelete.length} Einträge gelöscht.`);
       setEntries((prev) => prev.filter((e) => !idSet.has(e.id)));
-      setSelectedEntries(new Set());
     } catch {
       toast.error('Fehler beim Löschen');
     }
-  }, [selectedEntries, toast]);
+  }, [toast]);
 
   const updateEntry = useCallback(
     async (entry: EntryUpdatePayload) => {
       try {
-        const res = await axios.put<TimeEntry>(`${API_URL}/entries/${entry.id}`, entry);
+        await axios.put(`${API_URL}/entries/${entry.id}`, entry);
         setEditingEntry(null);
-        // Merge server-returned record into state directly (avoids full /api/stats reload)
-        if (res.data && res.data.id) {
-          const [parsed] = parseTimeEntries([res.data]);
-          setEntries((prev) => prev.map((e) => (e.id === parsed.id ? parsed : e)));
-        } else {
-          fetchData();
-        }
+        // The edit response does not include the dashboard's catalog mapping.
+        await fetchData();
       } catch {
         toast.error('Fehler beim Speichern');
       }
@@ -407,8 +373,8 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   };
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    if (currentView === 'dashboard') void fetchData();
+  }, [currentView, fetchData]);
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -493,8 +459,9 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
 
   const includeVtt = overview && !excludedSources.includes('DESKTOP');
   const sync = useMeasurementFeed(timezone, includeVtt && currentView === 'dashboard');
-  const unbooked = useMemo(() => unbookedMeasurements(sync.feed?.rows ?? [], entries),
-    [sync.feed?.rows, entries]);
+  // Until the ledger is available we cannot know which measurements were booked.
+  const unbooked = useMemo(() => unbookedMeasurements(ledgerState === 'ready' ? sync.feed?.rows ?? [] : [], entries),
+    [sync.feed?.rows, entries, ledgerState]);
 
   // --- SINGLE-PASS OPTIMIZED DASHBOARD METRICS ---
   const {
@@ -515,42 +482,21 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
         dateRange,
         datePreset,
         excludedSources,
-        filterProject,
+        catalogFilter,
         timezone,
         new Date(),
         unbooked.rows
       ),
-    [entries, dateRange, datePreset, excludedSources, filterProject, timezone, unbooked.rows]
+    [entries, dateRange, datePreset, excludedSources, catalogFilter, timezone, unbooked.rows]
   );
 
-  const summaries = useMemo(() => summarizeDays(measured.rows), [measured.rows]);
   const hoursToday = bookedToday + measured.today;
   const hoursThisWeek = bookedWeek + measured.week;
   const breakdown = (booked: number, extra: number) => includeVtt && extra > 0
     ? `${booked.toFixed(2)} h gebucht · ${extra.toFixed(2)} h gemessen` : undefined;
-  const projectOptions = useMemo(() => {
-    const projects = new Set(entries.map(e => e.project).filter(Boolean));
-    for (const row of unbooked.rows) projects.add(row.project);
-    return Array.from(projects).sort();
-  }, [entries, unbooked.rows]);
+  const options = useMemo(() => catalogOptions([...entries, ...unbooked.rows], catalogFilter.client),
+    [entries, unbooked.rows, catalogFilter.client]);
   const showChartValues = chartValuesVisibility ?? chartData.length <= 31;
-
-  // Table Data (pre-parsed sort + O(1) day match)
-  const tableEntries = useMemo(
-    () => sortAndFilterTableEntries(filteredEntries, selectedDay, sortConfig),
-    [filteredEntries, selectedDay, sortConfig]
-  );
-
-  // Precomputed timezone-formatted dates for visible table rows (never recomputed on checkbox/hover)
-  const formattedTableDates = useMemo(
-    () => formatEntryDates(tableEntries, timezone),
-    [tableEntries, timezone]
-  );
-
-  const tableTotalHours = useMemo(
-    () => tableEntries.reduce((acc, curr) => acc + curr.duration, 0),
-    [tableEntries]
-  );
 
   const uniqueProjects = useMemo(
     () => Array.from(new Set(entries.map((e) => e.project).filter(Boolean))).sort(),
@@ -562,27 +508,13 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
     [filteredEntries, measured.total]
   );
 
-  const selectable = useMemo(() => tableEntries.filter(e => !isLockedSource(e.source)), [tableEntries]);
-  const allSelected = selectable.length > 0 && selectable.every(e => selectedEntries.has(e.id));
-  const toggleSelectAll = useCallback(() => {
-    setSelectedEntries(allSelected ? new Set() : new Set(selectable.map(e => e.id)));
-  }, [selectable, allSelected]);
-
-  const handleSort = useCallback((key: SortKey) => {
-    setSortConfig((current) => ({
-      key,
-      direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc',
-    }));
-  }, []);
-
   const handleSelectDay = useCallback((dateStr: string) => {
     setSelectedDay((current) => (current === dateStr ? null : dateStr));
   }, []);
 
   const handleAddEntrySuccess = useCallback(() => {
-    fetchData();
     setCurrentView('dashboard');
-  }, [fetchData]);
+  }, []);
 
   // Dynamic import so `export-to-csv` is never loaded until user exports CSV
   const handleExportCSV = async () => {
@@ -728,11 +660,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   const handleExcludedSourcesChange = useCallback((next: string[]) => {
     setExcludedSourcesState(next);
     setExcludedSources(next);
-    setSelectedDay(null);
-  }, []);
-
-  const handleFilterProjectChange = useCallback((next: string) => {
-    setFilterProject(next);
     setSelectedDay(null);
   }, []);
 
@@ -909,10 +836,10 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
 
         {/* DASHBOARD */}
         {currentView === 'dashboard' && (
-          <div className="p-6">
+          <div className="p-3 sm:p-6">
             <div className="max-w-7xl mx-auto space-y-6">
               {/* HEADER */}
-              <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700">
+              <header className="flex flex-wrap justify-between items-center gap-4 bg-white dark:bg-gray-800 p-3 sm:p-6 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700">
                 <div className="flex items-center gap-3">
                   <button
                     onClick={toggleSidebar}
@@ -925,8 +852,8 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
                   {/* TIMEZONE SELECTOR */}
-                  <div className="flex items-center gap-2 mr-4">
-                    <span className="text-sm text-gray-500">Timezone:</span>
+                  <div className="flex items-center gap-2 sm:mr-4">
+                    <span className="hidden sm:block text-sm text-gray-500">Timezone:</span>
                     <TimezoneSelector value={timezone} onChange={handleTimezoneChange} />
                   </div>
 
@@ -1160,63 +1087,71 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
               </header>
 
               {/* CONTROLS */}
-              <div className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex flex-wrap items-center gap-4">
-                <div role="group" aria-label="Datenansicht" className="inline-flex max-w-full flex-wrap rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 p-1">
-                  {(['Übersicht', 'Buchungen', 'VTT-Messungen'] as const).map(label => (
-                    <button type="button" key={label} aria-pressed={view === label}
-                      className="rounded-md px-2 py-2 text-xs sm:px-3 sm:text-sm font-medium text-gray-600 dark:text-gray-300 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-800 dark:aria-pressed:bg-indigo-500/30 dark:aria-pressed:text-indigo-100"
-                      onClick={() => { if (view !== label) { setView(label); setSelectedDay(null); setSelectedEntries(new Set()); } }}>
-                      {label}
+              <div className="dashboard-controls rounded-xl border border-gray-100 bg-white p-3 shadow-sm sm:p-4 dark:border-gray-700 dark:bg-gray-800">
+                <div className="dashboard-toolbar">
+                  <div className="dashboard-navigation">
+                    <div role="group" aria-label="Datenansicht" className="inline-flex max-w-full rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 p-1">
+                      {(['Übersicht', 'Buchungen', 'VTT-Messungen'] as const).map(label => (
+                        <button type="button" key={label} aria-pressed={view === label}
+                          className="flex-1 whitespace-nowrap rounded-md px-1.5 py-2 text-xs sm:px-3 sm:text-sm font-medium text-gray-600 dark:text-gray-300 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-800 dark:aria-pressed:bg-indigo-500/30 dark:aria-pressed:text-indigo-100"
+                          onClick={() => { if (view !== label) { setView(label); setSelectedDay(null); } }}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <TogglDateRangePicker
+                      preset={datePreset}
+                      range={dateRange}
+                      onPresetChange={handlePresetChange}
+                      onRangeChange={(r) => {
+                        if (r?.from && r?.to) {
+                          setDateRange({ start: r.from, end: endOfDay(r.to) });
+                          setDatePreset('CUSTOM');
+                          setSelectedDay(null);
+                        }
+                      }}
+                      onPrev={() => navigateDateRange('prev')}
+                      onNext={() => navigateDateRange('next')}
+                    />
+                  </div>
+                  {!measurements && <div className="dashboard-filters">
+                    <ProjectFilter kind="Kunde" value={catalogFilter.client} options={options.clients}
+                      onChange={client => { setCatalogFilter({ client, project: null }); setSelectedDay(null); }} />
+                    <ProjectFilter kind="Projekt" value={catalogFilter.project} options={options.projects}
+                      onChange={project => { setCatalogFilter({ ...catalogFilter, project }); setSelectedDay(null); }} />
+                    <SourceFilterToggle value={excludedSources} onChange={handleExcludedSourcesChange} />
+                    <button
+                      type="button"
+                      disabled={!excludedSources.length && catalogFilter.client === null && catalogFilter.project === null &&
+                        datePreset === 'MONTH' && dateRange.start.getTime() === getPresetRange('MONTH')!.start.getTime() && !selectedDay}
+                      onClick={() => {
+                        setExcludedSourcesState([]);
+                        setExcludedSources([]);
+                        setCatalogFilter(allCatalog);
+                        handlePresetChange('MONTH');
+                      }}
+                      className="flex h-10 items-center justify-center gap-1 text-sm text-red-500 hover:text-red-700 disabled:text-gray-400 disabled:opacity-60 dark:text-red-400 dark:hover:text-red-300"
+                    >
+                      <XCircle size={16} /> Reset
                     </button>
-                  ))}
+                  </div>}
                 </div>
-                <TogglDateRangePicker
-                  preset={datePreset}
-                  range={dateRange}
-                  onPresetChange={handlePresetChange}
-                  onRangeChange={(r) => {
-                    if (r?.from && r?.to) {
-                      setDateRange({ start: r.from, end: r.to });
-                      setDatePreset('CUSTOM');
-                      setSelectedDay(null);
-                    }
-                  }}
-                  onPrev={() => navigateDateRange('prev')}
-                  onNext={() => navigateDateRange('next')}
-                />
-
-                {!measurements && <>
-                <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 mx-1 hidden md:block"></div>
-                <SourceFilterToggle value={excludedSources} onChange={handleExcludedSourcesChange} />
-                <ProjectFilter
-                  value={filterProject}
-                  onChange={handleFilterProjectChange}
-                  projects={projectOptions}
-                />
-                {(excludedSources.length > 0 || filterProject !== 'ALL' || datePreset !== 'MONTH') && (
-                  <button
-                    onClick={() => {
-                      setExcludedSourcesState([]);
-                      setExcludedSources([]);
-                      setFilterProject('ALL');
-                      handlePresetChange('MONTH');
-                    }}
-                    className="flex items-center gap-1 text-sm text-red-500 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 ml-auto"
-                  >
-                    <XCircle size={16} /> Reset
-                  </button>
-                )}
                 {includeVtt && (
-                  <div className="w-full border-t border-gray-100 pt-2 dark:border-gray-700">
+                  <div className="mt-3 w-full border-t border-gray-100 pt-2 dark:border-gray-700">
                     <MeasurementStatus sync={sync} timezone={timezone} />
                     {unbooked.ambiguous.size > 0 && <p role="alert" className="mt-2 text-sm text-amber-800 dark:text-amber-300">
                       Teilbuchung nicht eindeutig zuzuordnen. Die betroffenen Messungen sind nur unter „VTT-Messungen“ sichtbar.
                     </p>}
                   </div>
                 )}
-                </>}
               </div>
 
+              {!measurements && ledgerState === 'failed' && (
+                <div role="alert" className="rounded-lg bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
+                  Buchungen konnten nicht aktualisiert werden. Die angezeigten Werte sind unvollständig.
+                  <button className="ml-2 underline" onClick={fetchData}>Erneut laden</button>
+                </div>
+              )}
               {measurements ? (
                 <Suspense fallback={<PageLoader />}>
                   <VttMeasurements key={[timezone, dateRange.start.getTime(), dateRange.end.getTime()].join(':')} range={dateRange} preset={datePreset} timezone={timezone}
@@ -1391,125 +1326,12 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                 )}
               </div>
 
-              {includeVtt && <MeasurementDetails summaries={summaries} day={selectedDay} timezone={timezone}
-                onClear={() => setSelectedDay(null)} overview />}
-
-              {/* TABLE */}
-              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex flex-col max-h-[600px]">
-                <div className="p-6 border-b border-gray-100 dark:border-gray-700 flex flex-wrap gap-2 justify-between items-center">
-                  <div>
-                    <h3 className="text-lg font-semibold text-gray-800 dark:text-gray-100">
-                      {selectedDay
-                        ? (overview ? 'Buchungen am ' : 'Details für ') + format(parseISO(selectedDay), 'dd.MM.yyyy')
-                        : overview ? 'Buchungen im Zeitraum' : 'Alle Einträge im Zeitraum'}
-                    </h3>
-                    {includeVtt && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">CSV und PDF enthalten nur Buchungen.</p>}
-                  </div>
-                  {selectedDay && !summaries.some(s => s.day === selectedDay) && (
-                    <button
-                      onClick={() => setSelectedDay(null)}
-                      className="flex items-center gap-1 px-3 py-1 bg-indigo-50 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-300 rounded-full text-sm font-medium hover:bg-indigo-100 dark:hover:bg-indigo-800 transition"
-                    >
-                      <XCircle size={14} /> Auswahl aufheben
-                    </button>
-                  )}
-                </div>
-                <div className="flex-1 overflow-auto">
-                  <table className="w-full text-left text-sm whitespace-nowrap">
-                    <thead className="bg-gray-50 dark:bg-gray-700 text-gray-500 dark:text-gray-400 sticky top-0 z-10 shadow-sm">
-                      <tr>
-                        <th className="px-3 py-3 w-[40px]">
-                          <input
-                            type="checkbox"
-                            checked={allSelected}
-                            disabled={!selectable.length}
-                            onChange={toggleSelectAll}
-                            className="rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
-                          />
-                        </th>
-                        <SortableHeader
-                          label="Datum"
-                          sortKey="date"
-                          currentSort={sortConfig}
-                          onSort={handleSort}
-                        />
-                        <SortableHeader
-                          label="Quelle"
-                          sortKey="source"
-                          currentSort={sortConfig}
-                          onSort={handleSort}
-                        />
-                        <SortableHeader
-                          label="Projekt"
-                          sortKey="project"
-                          currentSort={sortConfig}
-                          onSort={handleSort}
-                        />
-                        <SortableHeader
-                          label="Beschreibung"
-                          sortKey="description"
-                          currentSort={sortConfig}
-                          onSort={handleSort}
-                        />
-                        <SortableHeader
-                          label="Dauer"
-                          sortKey="duration"
-                          currentSort={sortConfig}
-                          onSort={handleSort}
-                          align="right"
-                        />
-                        <th className="px-6 py-3 font-medium text-right w-[100px]">
-                          {selectedEntries.size > 0 ? (
-                            <button
-                              onClick={deleteSelectedEntries}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/50 hover:bg-red-100 dark:hover:bg-red-900 rounded transition"
-                            >
-                              <Trash2 size={14} /> {selectedEntries.size} löschen
-                            </button>
-                          ) : (
-                            'Aktionen'
-                          )}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-                      {tableEntries.map((entry) => (
-                        <TimeEntryRow
-                          key={entry.id}
-                          entry={entry}
-                          formattedDate={formattedTableDates.get(entry.id) ?? ''}
-                          isSelected={selectedEntries.has(entry.id)}
-                          jiraBaseUrl={jiraBaseUrl}
-                          onToggleSelect={toggleEntrySelection}
-                          onEdit={setEditingEntry}
-                          onDelete={deleteEntry}
-                        />
-                      ))}
-                    </tbody>
-                    {tableEntries.length > 0 && (
-                      <tfoot className="bg-gray-50 dark:bg-gray-700 sticky bottom-0 z-10 shadow-inner">
-                        <tr>
-                          <td
-                            colSpan={5}
-                            className="px-6 py-4 text-right font-bold text-gray-700 dark:text-gray-300"
-                          >
-                            Gesamt:
-                          </td>
-                          <td className="px-6 py-4 text-right font-bold text-indigo-600 dark:text-indigo-400 text-base">
-                            {tableTotalHours.toFixed(2)} h
-                          </td>
-                          <td></td>
-                        </tr>
-                      </tfoot>
-                    )}
-                  </table>
-                  {tableEntries.length === 0 && (
-                    <div className="p-10 text-center text-gray-400 dark:text-gray-500">
-                      Keine {overview ? 'Buchungen' : 'Einträge'} {selectedDay ? 'an diesem Tag' : 'im gewählten Zeitraum'}.
-                    </div>
-                  )}
-                </div>
-              </div>
+              <DashboardTable
+                key={JSON.stringify([view, catalogFilter, excludedSources, selectedDay, timezone, dateRange])}
+                entries={filteredEntries} measurements={measured.rows} day={selectedDay}
+                timezone={timezone} jiraBaseUrl={jiraBaseUrl} onClearDay={() => setSelectedDay(null)}
+                onEdit={setEditingEntry} onDelete={deleteEntry} onDeleteSelected={deleteSelectedEntries}
+              />
               </>}
             </div>
           </div>
@@ -1518,87 +1340,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
     </div>
   );
 }
-
-// --- MEMOIZED TABLE ROW ---
-const TimeEntryRow = memo(function TimeEntryRow({
-  entry,
-  formattedDate,
-  isSelected,
-  jiraBaseUrl,
-  onToggleSelect,
-  onEdit,
-  onDelete,
-}: {
-  entry: ParsedTimeEntry;
-  formattedDate: string;
-  isSelected: boolean;
-  jiraBaseUrl: string | null;
-  onToggleSelect: (id: string) => void;
-  onEdit: (entry: TimeEntry) => void;
-  onDelete: (id: string) => void;
-}) {
-  return (
-    <tr
-      className={`hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors group ${isSelected ? 'bg-indigo-50/50 dark:bg-indigo-900/20' : ''}`}
-    >
-      <td className="px-3 py-3">
-        <input
-          type="checkbox"
-          checked={isSelected}
-          disabled={isLockedSource(entry.source)}
-          onChange={() => onToggleSelect(entry.id)}
-          className="rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500"
-        />
-      </td>
-      <td className="px-6 py-3 text-gray-600 dark:text-gray-300">{formattedDate}</td>
-      <td className="px-6 py-3">
-        <SourceBadge source={entry.source} />
-        {entry.source === 'DESKTOP' && (entry.desktopMixed || entry.desktopAgentMs) ? (
-          <span className="block text-xs text-cyan-800 dark:text-cyan-200">
-            {entry.desktopMixed ? 'Gemischt · ohne Aufteilung'
-              : 'davon Agent ' + ((entry.desktopAgentMs ?? 0) / 3_600_000).toFixed(2) + ' h'}
-          </span>
-        ) : null}
-      </td>
-      <td className="px-6 py-3">
-        <ProjectCell project={entry.project} source={entry.source} jiraBaseUrl={jiraBaseUrl} />
-      </td>
-      <td
-        className="px-6 py-3 text-gray-500 dark:text-gray-400 max-w-md truncate"
-        title={entry.description}
-      >
-        {entry.description}
-      </td>
-      <td className="px-6 py-3 text-right font-mono text-gray-700 dark:text-gray-300">
-        {entry.duration.toFixed(2)} h
-      </td>
-      <td className="px-6 py-3 text-right">
-        {isLockedSource(entry.source) ? (
-          <span className="inline-block text-gray-400" title="In VTT Desktop gebucht und hier geschützt">
-            <Lock size={16} aria-label="Geschützt" />
-          </span>
-        ) : (
-          <div className="flex justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-            <button
-              onClick={() => onEdit(entry)}
-              className="p-1 text-gray-400 dark:text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900 rounded"
-              title="Bearbeiten"
-            >
-              <Pencil size={16} />
-            </button>
-            <button
-              onClick={() => onDelete(entry.id)}
-              className="p-1 text-gray-400 dark:text-gray-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900 rounded"
-              title="Löschen"
-            >
-              <Trash2 size={16} />
-            </button>
-          </div>
-        )}
-      </td>
-    </tr>
-  );
-});
 
 const DATE_PRESETS: { label: string; val: DatePreset }[] = [
   { label: 'Heute', val: 'TODAY' },
@@ -1641,16 +1382,19 @@ function TogglDateRangePicker({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
 
-  const dateText =
-    preset === 'ALL'
-      ? 'Alle Zeiträume'
-      : `${format(range.start, 'dd MMM yyyy', { locale: de })} - ${format(range.end, 'dd MMM yyyy', { locale: de })}`;
+  const fullDate = format(range.start, 'dd.MM.yyyy') + ' – ' + format(range.end, 'dd.MM.yyyy');
+  const dateText = preset === 'ALL' ? 'Alle Zeiträume'
+    : preset === 'MONTH' || preset === 'LAST_MONTH' ? format(range.start, 'MMMM yyyy', { locale: de })
+    : preset === 'YEAR' ? format(range.start, 'yyyy')
+    : preset === 'TODAY' ? format(range.start, 'dd.MM.yyyy')
+    : format(range.start, range.start.getFullYear() === range.end.getFullYear() ? 'dd.MM.' : 'dd.MM.yy')
+      + ' – ' + format(range.end, 'dd.MM.yy');
 
   return (
-    <div className="relative" ref={containerRef}>
+    <div className="dashboard-range relative min-w-0" ref={containerRef}>
       {/* TRIGGER */}
       <div
-        className={`inline-flex items-stretch h-10 rounded-lg border bg-gray-50 dark:bg-gray-700 overflow-hidden transition-colors ${
+        className={`flex w-full items-stretch h-10 rounded-lg border bg-gray-50 dark:bg-gray-700 overflow-hidden transition-colors ${
           isOpen
             ? 'border-indigo-500/50'
             : 'border-gray-200 dark:border-gray-600 hover:border-gray-300 dark:hover:border-gray-500'
@@ -1658,9 +1402,9 @@ function TogglDateRangePicker({
       >
         <button
           onClick={onPrev}
-          disabled={preset === 'ALL'}
+          disabled={preset === 'ALL' || preset === 'CUSTOM'}
           aria-label="Vorheriger Zeitraum"
-          className="w-9 inline-flex items-center justify-center text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600/60 disabled:opacity-30 disabled:pointer-events-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/40"
+          className="w-9 shrink-0 inline-flex items-center justify-center text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600/60 disabled:opacity-30 disabled:pointer-events-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/40"
         >
           <ChevronLeft size={16} />
         </button>
@@ -1668,10 +1412,11 @@ function TogglDateRangePicker({
           onClick={() => setIsOpen(!isOpen)}
           aria-haspopup="dialog"
           aria-expanded={isOpen}
-          className="flex items-center gap-2 px-3 text-sm font-medium text-gray-700 dark:text-gray-100 min-w-[220px] justify-center border-x border-gray-200 dark:border-gray-600 hover:bg-gray-100/70 dark:hover:bg-gray-600/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/40"
+          title={preset === 'ALL' ? dateText : fullDate}
+          className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-sm font-medium text-gray-700 dark:text-gray-100 justify-center border-x border-gray-200 dark:border-gray-600 hover:bg-gray-100/70 dark:hover:bg-gray-600/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/40"
         >
           <CalendarIcon size={14} className="text-gray-400 dark:text-gray-500 flex-shrink-0" />
-          <span className="tabular-nums">{dateText}</span>
+          <span className="truncate tabular-nums">{dateText}</span>
           <ChevronDown
             size={12}
             className={`text-gray-400 dark:text-gray-500 transition-transform flex-shrink-0 ${isOpen ? 'rotate-180' : ''}`}
@@ -1679,9 +1424,9 @@ function TogglDateRangePicker({
         </button>
         <button
           onClick={onNext}
-          disabled={preset === 'ALL'}
+          disabled={preset === 'ALL' || preset === 'CUSTOM'}
           aria-label="Nächster Zeitraum"
-          className="w-9 inline-flex items-center justify-center text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600/60 disabled:opacity-30 disabled:pointer-events-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/40"
+          className="w-9 shrink-0 inline-flex items-center justify-center text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600/60 disabled:opacity-30 disabled:pointer-events-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/40"
         >
           <ChevronRight size={16} />
         </button>
@@ -1689,7 +1434,7 @@ function TogglDateRangePicker({
 
       {/* POPOVER */}
       {isOpen && (
-        <div className="fixed left-4 right-4 top-auto mt-2 sm:absolute sm:top-full sm:left-0 sm:right-auto sm:w-auto bg-white dark:bg-gray-800 rounded-xl shadow-xl shadow-black/30 border border-gray-200 dark:border-gray-700 z-50 flex flex-col sm:flex-row overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+        <div className="dashboard-calendar fixed left-4 right-4 top-auto mt-2 sm:absolute sm:top-full sm:left-auto sm:right-0 sm:w-auto bg-white dark:bg-gray-800 rounded-xl shadow-xl shadow-black/30 border border-gray-200 dark:border-gray-700 z-50 flex flex-col sm:flex-row overflow-hidden animate-in fade-in zoom-in-95 duration-100">
           {/* PRESETS */}
           <div className="w-full sm:w-44 border-b sm:border-b-0 sm:border-r border-gray-100 dark:border-gray-700 p-2 flex flex-row flex-wrap sm:flex-col gap-0.5 bg-gray-50/60 dark:bg-gray-900/40">
             {DATE_PRESETS.map((p) => {
@@ -2181,41 +1926,6 @@ const Card = memo(function Card({
       </div>
       {detail && <p className="mt-2 text-xs tabular-nums text-cyan-800 dark:text-cyan-200">{detail}</p>}
     </div>
-  );
-});
-
-const SortableHeader = memo(function SortableHeader({
-  label,
-  sortKey,
-  currentSort,
-  onSort,
-  align = 'left',
-}: {
-  label: string;
-  sortKey: SortKey;
-  currentSort: { key: SortKey; direction: SortDirection };
-  onSort: (key: SortKey) => void;
-  align?: 'left' | 'right';
-}) {
-  const isActive = currentSort.key === sortKey;
-  return (
-    <th
-      className={`px-6 py-3 font-medium cursor-pointer hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 transition user-select-none ${align === 'right' ? 'text-right' : ''}`}
-      onClick={() => onSort(sortKey)}
-    >
-      <div className={`flex items-center gap-1 ${align === 'right' ? 'justify-end' : ''}`}>
-        {label}
-        {isActive ? (
-          currentSort.direction === 'asc' ? (
-            <ArrowUp size={14} />
-          ) : (
-            <ArrowDown size={14} />
-          )
-        ) : (
-          <ArrowUpDown size={14} className="opacity-30" />
-        )}
-      </div>
-    </th>
   );
 });
 

@@ -21,13 +21,13 @@ import {
 } from 'date-fns';
 import { toZonedTime, fromZonedTime } from 'date-fns-tz';
 import { de } from 'date-fns/locale/de';
+import { clientName, matchesCatalog, projectName, type CatalogFields, type CatalogFilter } from './catalog-filter';
 import type { Measurement } from './measurements';
 
-export interface TimeEntry {
+export interface TimeEntry extends CatalogFields {
   id: string;
   date: string;
   duration: number;
-  project: string;
   description: string;
   source: string;
   createdAt: string;
@@ -63,7 +63,7 @@ export interface DailyStats {
   averageHours?: number | null;
 }
 
-export type SortKey = 'date' | 'source' | 'project' | 'description' | 'duration';
+export type SortKey = 'date' | 'source' | 'client' | 'project' | 'description' | 'duration';
 export type SortDirection = 'asc' | 'desc';
 export type DatePreset =
   | 'TODAY'
@@ -173,7 +173,8 @@ export function formatEntryDates(
 /**
  * Pre-parses timestamp and sort keys ONCE when entries load from the API.
  */
-export function parseTimeEntries(entries: readonly TimeEntry[]): ParsedTimeEntry[] {
+export function parseTimeEntries(entries: readonly TimeEntry[], timezone?: string): ParsedTimeEntry[] {
+  const zone = timezone && timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? timezone : null;
   const result: ParsedTimeEntry[] = new Array(entries.length);
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
@@ -186,7 +187,7 @@ export function parseTimeEntries(entries: readonly TimeEntry[]): ParsedTimeEntry
       dateMs,
       createdAtMs,
       externalIdNum: parsedExt,
-      localDateKey: toLocalDateKey(d),
+      localDateKey: toLocalDateKey(zone ? safeToZoned(d, zone) : d),
     };
   }
   return result;
@@ -266,7 +267,7 @@ export interface DashboardMetrics {
 /**
  * Single-pass dashboard aggregation pipeline:
  * - Pre-parses timestamps once (or reuses ParsedTimeEntry[])
- * - Converts timezone KPI windows once (6 conversions instead of 3*N)
+ * - Converts timezone KPI windows once per aggregation
  * - Computes moving average in O(D) via sliding window sum instead of O(D*W)
  */
 export function buildDashboardMetrics(
@@ -274,7 +275,7 @@ export function buildDashboardMetrics(
   dateRange: { start: Date; end: Date },
   datePreset: DatePreset,
   excludedSources: readonly string[],
-  filterProject: string,
+  filter: CatalogFilter,
   timezone: string,
   now: Date = new Date(),
   measurements: readonly Measurement[] = []
@@ -282,14 +283,13 @@ export function buildDashboardMetrics(
   const entries: readonly ParsedTimeEntry[] =
     rawEntries.length > 0 && 'dateMs' in rawEntries[0]
       ? (rawEntries as readonly ParsedTimeEntry[])
-      : parseTimeEntries(rawEntries);
+      : parseTimeEntries(rawEntries, timezone);
 
   const excludedSet = excludedSources.length > 0 ? new Set(excludedSources) : null;
   const isAllPreset = datePreset === 'ALL';
-  const rangeStartMs = dateRange.start.getTime();
-  const rangeEndMs = dateRange.end.getTime();
+  const [rangeStartMs, rangeEndMs] = safeZonedBounds(dateRange.start, dateRange.end, timezone);
 
-  // Compute KPI window bounds in UTC milliseconds ONCE
+  // Compute KPI window bounds in UTC milliseconds once.
   const nowInTz = safeToZoned(now, timezone);
   const [todayStartMs, todayEndMs] = safeZonedBounds(startOfDay(nowInTz), endOfDay(nowInTz), timezone);
 
@@ -305,8 +305,9 @@ export function buildDashboardMetrics(
   const compWeekEnd = endOfDay(addDays(compWeekStart, todayDow));
   const [compWeekStartMs, compWeekEndMs] = safeZonedBounds(compWeekStart, compWeekEnd, timezone);
 
-  const thisWeekStartMs = startOfWeek(now, { weekStartsOn: 1 }).getTime();
-  const thisWeekEndMs = endOfWeek(now, { weekStartsOn: 1 }).getTime();
+  const [thisWeekStartMs, thisWeekEndMs] = safeZonedBounds(
+    startOfWeek(nowInTz, { weekStartsOn: 1 }), endOfWeek(nowInTz, { weekStartsOn: 1 }), timezone
+  );
 
   const scopedEntries: ParsedTimeEntry[] = [];
   const filteredEntries: ParsedTimeEntry[] = [];
@@ -348,7 +349,7 @@ export function buildDashboardMetrics(
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (excludedSet?.has(entry.source)) continue;
-    if (filterProject !== 'ALL' && entry.project !== filterProject) continue;
+    if (!matchesCatalog(entry, filter)) continue;
 
     scopedEntries.push(entry);
 
@@ -381,7 +382,7 @@ export function buildDashboardMetrics(
     const comparisonDay = toLocalDateKey(fourWeeksAgo);
     const comparisonStart = toLocalDateKey(compWeekStart);
     for (const row of measurements) {
-      if (filterProject !== 'ALL' && row.project !== filterProject) continue;
+      if (!matchesCatalog(row, filter)) continue;
       const hours = row.ms / 3_600_000;
       if (row.day === comparisonDay) dailyCompHours += hours;
       if (row.day >= comparisonStart && row.day <= comparisonDay) weeklyCompHours += hours;
@@ -437,8 +438,9 @@ export function buildDashboardMetrics(
       }
     }
 
-    if (point.project && !dayStat.projects.includes(point.project)) {
-      dayStat.projects.push(point.project);
+    const name = projectName(point);
+    if (!dayStat.projects.includes(name)) {
+      dayStat.projects.push(name);
     }
   }
 
@@ -448,7 +450,7 @@ export function buildDashboardMetrics(
 
   // O(D) sliding-window moving average (replaces O(D*W) slice+reduce)
   const averageWindow = getAverageWindow(datePreset);
-  const todayKey = toLocalDateKey(endOfToday());
+  const todayKey = toLocalDateKey(nowInTz);
   const chartData: DailyStats[] = new Array(aggregatedData.length);
   let windowSum = 0;
 
@@ -491,11 +493,13 @@ export function buildDashboardMetrics(
  * Filters by selectedDay (O(1) string match on localDateKey) and sorts using
  * pre-parsed numeric timestamps without allocating Date objects inside compare().
  */
-export function sortAndFilterTableEntries(
-  filteredEntries: readonly ParsedTimeEntry[],
+export function sortAndFilterTableEntries<T extends Pick<ParsedTimeEntry,
+  'localDateKey' | 'dateMs' | 'client' | 'project' | 'duration' | 'source' | 'description' | 'externalIdNum' | 'createdAtMs'
+>>(
+  filteredEntries: readonly T[],
   selectedDay: string | null,
   sortConfig: { key: SortKey; direction: SortDirection }
-): ParsedTimeEntry[] {
+): T[] {
   const data = selectedDay
     ? filteredEntries.filter((e) => e.localDateKey === selectedDay)
     : [...filteredEntries];
@@ -506,12 +510,12 @@ export function sortAndFilterTableEntries(
   data.sort((a, b) => {
     let cmp = 0;
     if (key === 'date') {
-      cmp = a.dateMs - b.dateMs;
+      cmp = a.localDateKey.localeCompare(b.localDateKey) || (a.dateMs === b.dateMs ? 0 : a.dateMs - b.dateMs);
     } else if (key === 'duration') {
       cmp = a.duration - b.duration;
     } else {
-      const strA = (a[key] ?? '').toLowerCase();
-      const strB = (b[key] ?? '').toLowerCase();
+      const strA = (key === 'client' ? clientName(a) : key === 'project' ? projectName(a) : a[key] ?? '').toLowerCase();
+      const strB = (key === 'client' ? clientName(b) : key === 'project' ? projectName(b) : b[key] ?? '').toLowerCase();
       cmp = strA < strB ? -1 : strA > strB ? 1 : 0;
     }
     if (cmp !== 0) return cmp * dir;

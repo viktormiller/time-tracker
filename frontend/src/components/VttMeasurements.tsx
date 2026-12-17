@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMeasurementFeed } from '../hooks/useMeasurementFeed';
 import { Mark, MeasurementStatus, Totals, MeasurementDetails } from './MeasurementDetails';
+import { catalogOptions } from '../lib/catalog-filter';
 import { DashboardChart } from './DashboardChart';
 import { toLocalDateKey, type DatePreset } from '../lib/dashboard-data';
 import { measurementChart, projectKey, sum, summarizeDays } from '../lib/measurements';
@@ -24,15 +25,18 @@ export default function VttMeasurements({ timezone, range, preset, isDarkMode, s
   const { feed } = sync;
   const [day, setDay] = useState<string | null>(null);
   const [hidden, setHidden] = useState<string[]>([]);
+  const [client, setClient] = useState<string | null>(null);
   const [project, setProject] = useState('');
-  const { all, options, shown, plot } = useMemo(() => {
+  const { all, clients, options, shown, plot } = useMemo(() => {
     const from = toLocalDateKey(range.start);
     const to = toLocalDateKey(range.end);
     const all = (feed?.rows ?? []).filter(r => preset === 'ALL' || (r.day >= from && r.day <= to));
-    const options = new Map(all.map(r => [projectKey(r), [r.client, r.project].filter(Boolean).join(' · ')]));
-    const shown = all.filter(r => (!project || projectKey(r) === project) && !hidden.includes(r.actor));
-    return { all, options, shown, plot: measurementChart(shown, range, preset, timezone) };
-  }, [feed?.rows, range, preset, project, hidden, timezone]);
+    const { clients } = catalogOptions(all, client);
+    const scoped = all.filter(r => client === null || r.client === client);
+    const options = new Map(scoped.map(r => [projectKey(r), [r.client, r.project].filter(Boolean).join(' · ')]));
+    const shown = scoped.filter(r => (!project || projectKey(r) === project) && !hidden.includes(r.actor));
+    return { all, clients, options, shown, plot: measurementChart(shown, range, preset, timezone) };
+  }, [feed?.rows, range, preset, client, project, hidden, timezone]);
   const summaries = useMemo(() => summarizeDays(shown), [shown]);
   const coverage = summaries.reduce((n, d) => n + d.collisions.coverageMs, 0);
   return (
@@ -54,6 +58,12 @@ export default function VttMeasurements({ timezone, range, preset, isDarkMode, s
                   <Mark agent={actor === 'agent'} />VTT · {actor === 'human' ? 'Ich' : 'Agent'}
                 </button>
               ))}
+              <select aria-label="VTT-Kunde" className="max-w-full rounded-md border border-gray-200 bg-white p-2 text-sm dark:border-gray-600 dark:bg-gray-700"
+                value={client === null ? '' : JSON.stringify(client)}
+                onChange={e => { setClient(e.target.value ? JSON.parse(e.target.value) : null); setProject(''); setDay(null); }}>
+                <option value="">Alle Kunden</option>
+                {clients.map(c => <option value={JSON.stringify(c.value)} key={c.value}>{c.label}</option>)}
+              </select>
               <select aria-label="VTT-Projekt" className="max-w-full rounded-md border border-gray-200 bg-white p-2 text-sm dark:border-gray-600 dark:bg-gray-700"
                 value={project} onChange={e => { setProject(e.target.value); setDay(null); }}>
                 <option value="">Alle Projekte</option>

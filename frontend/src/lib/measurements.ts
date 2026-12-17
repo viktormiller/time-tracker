@@ -1,3 +1,4 @@
+import { allCatalog } from './catalog-filter';
 import { buildDashboardMetrics, type DatePreset, type TimeEntry } from './dashboard-data';
 
 export interface Measurement {
@@ -114,7 +115,7 @@ export function unbookedMeasurements(rows: Measurement[], entries: TimeEntry[]) 
 
 export function measurementChart(rows: Measurement[], range: { start: Date; end: Date }, preset: DatePreset, timezone: string) {
   const { chartData, aggregatedData, averageWindow } =
-    buildDashboardMetrics([], range, preset, [], 'ALL', timezone, new Date(), rows);
+    buildDashboardMetrics([], range, preset, [], allCatalog, timezone, new Date(), rows);
   return { chartData, aggregatedData, averageWindow };
 }
 
@@ -122,4 +123,10 @@ export function summarizeDays(shown: Measurement[]) {
   return groups(shown, r => r.day)
     .sort((a, b) => b[0].day.localeCompare(a[0].day))
     .map(rows => ({ day: rows[0].day, rows, collisions: overlap(rows) }));
+}
+
+export function periodFormatter(timezone: string) {
+  const time = new Intl.DateTimeFormat('de-DE', { timeZone: timezone, timeStyle: 'medium', hourCycle: 'h23' });
+  return (start: number, end: number) =>
+    time.format(Math.round(start / 1000) * 1000) + ' – ' + time.format(Math.round(end / 1000) * 1000);
 }

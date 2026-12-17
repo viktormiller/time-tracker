@@ -7,7 +7,7 @@ interface Props {
 }
 
 // Regex to detect Jira issue key pattern (e.g., ABC-123, PROJ-1)
-const JIRA_KEY_REGEX = /^([A-Z][A-Z0-9]+-\d+)/;
+const JIRA_KEY_REGEX = /^([A-Z][A-Z0-9_]*-\d+)/;
 
 /**
  * Displays project name with clickable Jira link for Tempo entries.
