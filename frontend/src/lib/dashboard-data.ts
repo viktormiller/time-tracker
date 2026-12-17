@@ -32,6 +32,7 @@ export interface TimeEntry extends CatalogFields {
   source: string;
   createdAt: string;
   externalId: string | null;
+  desktopActor?: 'human' | 'agent';
   desktopAgentMs?: number;
   desktopMixed?: boolean;
   desktopClaims?: { sessionId: string; ms: number; pieces: { start: number; end: number }[] }[];
