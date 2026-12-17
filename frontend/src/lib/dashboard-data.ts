@@ -21,7 +21,7 @@ import {
 } from 'date-fns';
 import { toZonedTime, fromZonedTime } from 'date-fns-tz';
 import { de } from 'date-fns/locale/de';
-import { clientName, matchesCatalog, projectName, type CatalogFields, type CatalogFilter } from './catalog-filter';
+import { matchesCatalog, projectName, type CatalogFields, type CatalogFilter } from './catalog-filter';
 import type { Measurement } from './measurements';
 
 export interface TimeEntry extends CatalogFields {
@@ -64,7 +64,7 @@ export interface DailyStats {
   averageHours?: number | null;
 }
 
-export type SortKey = 'date' | 'source' | 'client' | 'project' | 'description' | 'duration';
+export type SortKey = 'date' | 'source' | 'project' | 'description' | 'duration';
 export type SortDirection = 'asc' | 'desc';
 export type DatePreset =
   | 'TODAY'
@@ -495,7 +495,7 @@ export function buildDashboardMetrics(
  * pre-parsed numeric timestamps without allocating Date objects inside compare().
  */
 export function sortAndFilterTableEntries<T extends Pick<ParsedTimeEntry,
-  'localDateKey' | 'dateMs' | 'client' | 'project' | 'duration' | 'source' | 'description' | 'externalIdNum' | 'createdAtMs'
+  'localDateKey' | 'dateMs' | 'project' | 'catalogProject' | 'duration' | 'source' | 'description' | 'externalIdNum' | 'createdAtMs'
 >>(
   filteredEntries: readonly T[],
   selectedDay: string | null,
@@ -515,8 +515,9 @@ export function sortAndFilterTableEntries<T extends Pick<ParsedTimeEntry,
     } else if (key === 'duration') {
       cmp = a.duration - b.duration;
     } else {
-      const strA = (key === 'client' ? clientName(a) : key === 'project' ? projectName(a) : a[key] ?? '').toLowerCase();
-      const strB = (key === 'client' ? clientName(b) : key === 'project' ? projectName(b) : b[key] ?? '').toLowerCase();
+      // The project column sorts by the text the table shows.
+      const strA = (key === 'project' ? a.catalogProject || a.project : a[key] ?? '').toLowerCase();
+      const strB = (key === 'project' ? b.catalogProject || b.project : b[key] ?? '').toLowerCase();
       cmp = strA < strB ? -1 : strA > strB ? 1 : 0;
     }
     if (cmp !== 0) return cmp * dir;

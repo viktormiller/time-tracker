@@ -11,3 +11,10 @@ test('a TEMPO badge reads TEMPO as before', () => {
   render(<SourceBadge source="TEMPO" />);
   expect(screen.getByText('TEMPO').className).toContain('bg-blue-100');
 });
+
+test('marks agent timers', () => {
+  const { rerender } = render(<SourceBadge source="DESKTOP" actor="agent" />);
+  expect(screen.getByText('VTT Desktop · Agent')).toBeVisible();
+  rerender(<SourceBadge source="DESKTOP" />);
+  expect(screen.getByText('VTT Desktop')).toBeVisible();
+});

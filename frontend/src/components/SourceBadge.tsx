@@ -8,12 +8,12 @@ const BADGE_CLASSES: Record<string, string> = {
 };
 const DEFAULT_CLASSES = 'bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200';
 
-export function SourceBadge({ source }: { source: string }) {
+export function SourceBadge({ source, actor }: { source: string; actor?: 'human' | 'agent' }) {
   // Imported sources keep showing their raw key; only DESKTOP gets its product label.
   const text = source === 'DESKTOP' ? sourceLabel(source) : source;
   return (
     <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${BADGE_CLASSES[source] ?? DEFAULT_CLASSES}`}>
-      {text}
+      {text}{source === 'DESKTOP' && actor === 'agent' && ' · Agent'}
     </span>
   );
 }
