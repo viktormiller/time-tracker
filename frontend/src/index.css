@@ -236,14 +236,9 @@ html.dark body {
   position: relative;
   z-index: 20;
 }
-.dashboard-calendar {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: auto;
-  width: max-content;
-  max-width: 100cqw;
-}
+/* The range picker is the first control of the row, so its calendar opens to
+   the right (see the sm: classes on the element) and never exceeds the row. */
+.dashboard-calendar { max-width: 100cqw }
 .dashboard-filters { flex: 0 0 20rem }
 .dashboard-filters > div > button { padding-inline: 0.5rem; gap: 0.25rem }
 .dashboard-filters > div > div { max-width: 100cqw }

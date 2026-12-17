@@ -1383,7 +1383,7 @@ function TogglDateRangePicker({
 
       {/* POPOVER */}
       {isOpen && (
-        <div className="dashboard-calendar fixed left-4 right-4 top-auto mt-2 sm:absolute sm:top-full sm:left-auto sm:right-0 sm:w-auto bg-white dark:bg-gray-800 rounded-xl shadow-xl shadow-black/30 border border-gray-200 dark:border-gray-700 z-50 flex flex-col sm:flex-row overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+        <div className="dashboard-calendar fixed left-4 right-4 top-auto mt-2 sm:absolute sm:top-full sm:left-0 sm:right-auto sm:w-auto bg-white dark:bg-gray-800 rounded-xl shadow-xl shadow-black/30 border border-gray-200 dark:border-gray-700 z-50 flex flex-col sm:flex-row overflow-hidden animate-in fade-in zoom-in-95 duration-100">
           {/* PRESETS */}
           <div className="w-full sm:w-44 border-b sm:border-b-0 sm:border-r border-gray-100 dark:border-gray-700 p-2 flex flex-row flex-wrap sm:flex-col gap-0.5 bg-gray-50/60 dark:bg-gray-900/40">
             {DATE_PRESETS.map((p) => {
