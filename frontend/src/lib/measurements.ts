@@ -1,6 +1,3 @@
-import { allCatalog } from './catalog-filter';
-import { buildDashboardMetrics, type DatePreset, type TimeEntry } from './dashboard-data';
-
 export interface Measurement {
   day: string;
   id: string;
@@ -68,55 +65,6 @@ export function overlap(rows: Measurement[]) {
     before = at;
   }
   return { ms, ids, ranges, coverageMs: Math.max(0, unionMs + unplacedMs), unplacedMs };
-}
-
-/** Exclude only explicit VTT bookings, never infer a match from a ticket,
- * project or duration. Resolve claims before applying user filters. */
-export function unbookedMeasurements(rows: Measurement[], entries: TimeEntry[]) {
-  const claims = new Map<string, NonNullable<TimeEntry['desktopClaims']>>();
-  for (const entry of entries) {
-    if (entry.source !== 'DESKTOP') continue;
-    for (const claim of entry.desktopClaims ?? []) {
-      const list = claims.get(claim.sessionId) ?? [];
-      list.push(claim);
-      claims.set(claim.sessionId, list);
-    }
-  }
-  const ambiguous = new Set<string>();
-  if (!claims.size) return { rows, ambiguous };
-  const remaining = groups(rows, r => r.id).flatMap(session => {
-    const id = session[0].id;
-    const booked = claims.get(id);
-    if (!booked) return session;
-    const claimed = booked.reduce((n, c) => n + c.ms, 0);
-    if (claimed >= sum(session)) return [];
-    // For a partial booking, cut the actual claimed intervals out of each
-    // local day. Never spread a correction across days or fill a pause.
-    const pieces = booked.flatMap(c => c.pieces);
-    const rest = session.map(row => {
-      const intervals = pieces.reduce((parts, piece) => parts.flatMap(i => {
-        if (i.end <= piece.start || piece.end <= i.start) return [i];
-        return [
-          ...(i.start < piece.start ? [{ ...i, end: piece.start }] : []),
-          ...(i.end > piece.end ? [{ ...i, start: piece.end }] : []),
-        ];
-      }), row.intervals);
-      const length = (items: Measurement['intervals']) => items.reduce((n, i) => n + i.end - i.start, 0);
-      return { ...row, intervals, ms: row.ms - length(row.intervals) + length(intervals) };
-    });
-    if (sum(session) - sum(rest) !== claimed || rest.some(r => r.ms < 0)) {
-      ambiguous.add(id);
-      return [];
-    }
-    return rest.filter(r => r.ms > 0);
-  });
-  return { rows: remaining, ambiguous };
-}
-
-export function measurementChart(rows: Measurement[], range: { start: Date; end: Date }, preset: DatePreset, timezone: string) {
-  const { chartData, aggregatedData, averageWindow } =
-    buildDashboardMetrics([], range, preset, [], allCatalog, timezone, new Date(), rows);
-  return { chartData, aggregatedData, averageWindow };
 }
 
 export function summarizeDays(shown: Measurement[]) {

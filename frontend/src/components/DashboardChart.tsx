@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, useCallback, useId } from 'react';
+import { memo, useMemo, useState, useCallback } from 'react';
 import {
   ComposedChart,
   Bar,
@@ -71,16 +71,8 @@ export const DashboardChart = memo(function DashboardChart({
 }: DashboardChartProps) {
   const [chartWidth, setChartWidth] = useState(0);
 
-  const stripeId = useId();
-  const desktopSeries = [
-    { key: 'desktopPersonalHours', label: 'VTT Desktop', color: '#06b6d4' },
-    { key: 'desktopAgentHours', label: 'VTT · Agent', color: '#06b6d4' },
-    { key: 'desktopMixedHours', label: 'VTT · Gemischt', color: '#0e7490' },
-  ] as const;
-  const series = desktopSeries.filter(s => chartData.some(d => d[s.key] > 0));
-  const totalHours = chartData.reduce((sum, d) => sum + d.totalHours, 0);
-  // Keep every layer of a VTT stack in the same render phase when a poll
-  // adds or removes segments. Mixing animated bars and static ones leaves gaps.
+  // Periods before the client existed have no VTT bar. Leave it out of the
+  // stack there, so the rounded top stays with the last source that has one.
   const hasDesktop = chartData.some(d => d.desktopHours > 0);
   const visibleSources = useMemo(
     () => STACK_ORDER.filter((s) => !excludedSources.includes(s) && (s !== 'DESKTOP' || hasDesktop)),
@@ -166,12 +158,6 @@ export const DashboardChart = memo(function DashboardChart({
           margin={{ top: showChartValues ? 28 : 12, right: 12, left: -12, bottom: 5 }}
           onClick={(state) => handleBarClick(state as unknown as BarClickPayload)}
         >
-          <defs>
-            <pattern id={stripeId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <rect width="6" height="6" fill={isDarkMode ? '#164e63' : '#cffafe'} />
-              <rect width="3" height="6" fill="#06b6d4" />
-            </pattern>
-          </defs>
           <CartesianGrid
             strokeDasharray="3 3"
             vertical={false}
@@ -221,21 +207,12 @@ export const DashboardChart = memo(function DashboardChart({
             height={chartWidth && chartWidth < 550 ? 84 : 48}
             wrapperStyle={{ paddingTop: '8px' }}
             formatter={(value: string) => {
-              const part = series.find(s => s.label === value);
-              if (part && totalHours > 0) {
-                const share = chartData.reduce((sum, day) => sum + day[part.key], 0);
-                return <span>{part.key === 'desktopAgentHours' && (
-                  <i aria-hidden className="mr-1 inline-block size-3 rounded-sm bg-cyan-500"
-                    style={{ backgroundImage: 'repeating-linear-gradient(135deg, transparent 0 2px, #164e63 2px 4px)' }} />
-                )}{value} {Math.round(100 * share / totalHours)}%</span>;
-              }
               const source = SOURCE_BY_LABEL[value];
               return source ? `${value} ${sourcePercentages[source]}%` : value;
             }}
           />
           {isSourceVisible('TOGGL') && (
             <Bar
-              isAnimationActive={!hasDesktop}
               name="Toggl"
               dataKey="togglHours"
               stackId="a"
@@ -254,7 +231,6 @@ export const DashboardChart = memo(function DashboardChart({
           )}
           {isSourceVisible('TEMPO') && (
             <Bar
-              isAnimationActive={!hasDesktop}
               name="Tempo"
               dataKey="tempoHours"
               stackId="a"
@@ -273,7 +249,6 @@ export const DashboardChart = memo(function DashboardChart({
           )}
           {isSourceVisible('CLOCKIFY') && (
             <Bar
-              isAnimationActive={!hasDesktop}
               name="Clockify"
               dataKey="clockifyHours"
               stackId="a"
@@ -292,7 +267,6 @@ export const DashboardChart = memo(function DashboardChart({
           )}
           {isSourceVisible('MANUAL') && (
             <Bar
-              isAnimationActive={!hasDesktop}
               name="Manual"
               dataKey="manualHours"
               stackId="a"
@@ -309,16 +283,24 @@ export const DashboardChart = memo(function DashboardChart({
               ))}
             </Bar>
           )}
-          {isSourceVisible('DESKTOP') && series.map((part, i) => (
-            <Bar key={part.key} isAnimationActive={false} name={part.label} dataKey={part.key} stackId="a" fill={part.color}
-              radius={i === series.length - 1 ? barRadius('DESKTOP') : 0} cursor="pointer">
-              {aggregatedData.map(day => (
-                <Cell key={day.dateStr}
-                  fill={part.key === 'desktopAgentHours' ? 'url(#' + stripeId + ')' : part.color}
-                  fillOpacity={selectedDay && day.dateStr !== selectedDay ? 0.3 : 1} />
+          {isSourceVisible('DESKTOP') && (
+            <Bar
+              name="VTT Desktop"
+              dataKey="desktopHours"
+              stackId="a"
+              fill="#06b6d4"
+              radius={barRadius('DESKTOP')}
+              cursor="pointer"
+            >
+              {aggregatedData.map((entry, index) => (
+                <Cell
+                  key={`cell-desktop-${index}`}
+                  fill="#06b6d4"
+                  fillOpacity={selectedDay && entry.dateStr !== selectedDay ? 0.3 : 1}
+                />
               ))}
             </Bar>
-          ))}
+          )}
           {showAverage && (
             <Line
               type="monotone"

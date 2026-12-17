@@ -146,8 +146,8 @@ describe('dashboard-data optimizations (equivalence & correctness)', () => {
   });
 });
 
-it('counts a VTT booking once in the stack, day details and filtered totals', () => {
-  const date = new Date(2026, 11, 14, 12).toISOString();
+it('counts a VTT entry once in the stack, day details and filtered totals', () => {
+  const date = '2026-12-14T03:00:00.000Z';
   const base = { date, project: 'Demo', description: 'Test', createdAt: date, externalId: 'same-id' };
   const data = [
     { ...base, id: 'desktop', duration: 1.25, source: 'DESKTOP' },
@@ -165,16 +165,16 @@ it('counts a VTT booking once in the stack, day details and filtered totals', ()
   expect(run(['DESKTOP']).filteredEntries.map(e => e.id)).toEqual(['toggl']);
 });
 
-it('stacks the approved amount once for exact agent shares and non-additive bookings', () => {
-  const date = new Date(2026, 11, 15, 12).toISOString();
+it('stacks human and agent timers in a single desktop series', () => {
+  const date = '2026-12-15T03:00:00.000Z';
   const base = { date, project: 'Demo', description: 'Test', createdAt: date, externalId: null, source: 'DESKTOP' };
-  const data = [
-    { ...base, id: 'both', duration: 2, desktopAgentMs: 1800000 },
-    { ...base, id: 'custom', duration: 1.25, desktopMixed: true },
+  const data: TimeEntry[] = [
+    { ...base, id: 'human', duration: 2, desktopActor: 'human' },
+    { ...base, id: 'agent', duration: 1.25, desktopActor: 'agent' },
     { ...base, id: 'other', duration: 1, source: 'TOGGL' },
   ];
   const { chartData } = buildDashboardMetrics(data,
     { start: new Date(2026, 11, 15), end: new Date(2026, 11, 15, 23, 59, 59) }, 'CUSTOM', [], allCatalog, 'Asia/Seoul');
-  expect(chartData).toMatchObject([{ desktopPersonalHours: 1.5, desktopAgentHours: 0.5, desktopMixedHours: 1.25,
-    desktopHours: 3.25, togglHours: 1, totalHours: 4.25 }]);
+  expect(chartData).toMatchObject([{ desktopHours: 3.25, togglHours: 1, totalHours: 4.25 }]);
+  expect(Object.keys(chartData[0]).filter(key => key.startsWith('desktop'))).toEqual(['desktopHours']);
 });

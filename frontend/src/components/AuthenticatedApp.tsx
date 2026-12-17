@@ -57,7 +57,7 @@ import { DashboardTable } from './DashboardTable';
 import { allCatalog, catalogOptions } from '../lib/catalog-filter';
 import { MeasurementStatus } from './MeasurementDetails';
 import { useMeasurementFeed } from '../hooks/useMeasurementFeed';
-import { unbookedMeasurements } from '../lib/measurements';
+import { combineEntries } from '../lib/desktop-entries';
 import { getTimezone, setTimezone } from '../lib/timezone';
 import { getExcludedSources, setExcludedSources } from '../lib/source-filter';
 import { SourceFilterToggle } from './SourceFilterToggle';
@@ -70,7 +70,6 @@ import { useToast } from '../hooks/useToast';
 import {
   type TimeEntry,
   type DatePreset,
-  parseTimeEntries,
   getPresetRange,
   buildDashboardMetrics,
   formatComparisonDate,
@@ -91,7 +90,6 @@ const Projects = lazy(() => import('../pages/Projects').then(m => ({ default: m.
 const Utilities = lazy(() =>
   import('../pages/Utilities').then((m) => ({ default: m.Utilities }))
 );
-const VttMeasurements = lazy(() => import('./VttMeasurements'));
 const DashboardChart = lazy(() => import('./DashboardChart'));
 const DateRangeCalendar = lazy(() => import('./DateRangeCalendar'));
 
@@ -156,9 +154,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   }, []);
 
   // --- STATE ---
-  const [view, setView] = useState<'Übersicht' | 'Buchungen' | 'VTT-Messungen'>('Übersicht');
-  const overview = view === 'Übersicht';
-  const measurements = view === 'VTT-Messungen';
   const [rawEntries, setEntries] = useState<TimeEntry[]>([]);
   const [ledgerState, setLedgerState] = useState<'initial' | 'ready' | 'failed'>('initial');
   const statsRequest = useRef(0);
@@ -191,7 +186,12 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
 
   // Timezone, Jira config, and hour limits state
   const [timezone, setTimezoneState] = useState(() => getTimezone());
-  const entries = useMemo(() => parseTimeEntries(rawEntries, timezone), [rawEntries, timezone]);
+  const showDesktop = !excludedSources.includes('DESKTOP');
+  const sync = useMeasurementFeed(timezone, showDesktop && currentView === 'dashboard');
+  const entries = useMemo(
+    () => combineEntries(rawEntries, sync.feed?.rows ?? [], timezone),
+    [rawEntries, sync.feed?.rows, timezone]
+  );
   const [jiraBaseUrl, setJiraBaseUrl] = useState<string | null>(null);
   const [hourLimits, setHourLimitsState] = useState<HourLimits>(() => getHourLimits());
 
@@ -214,7 +214,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
     try {
       const res = await axios.get<TimeEntry[]>(`${API_URL}/stats?desktop=actors`);
       if (request !== statsRequest.current) return;
-      if (!Array.isArray(res.data)) throw new Error('Ungültige Buchungsdaten');
+      if (!Array.isArray(res.data)) throw new Error('Ungültige Einträge');
       setEntries(res.data);
       setLedgerState('ready');
     } catch (error) {
@@ -457,12 +457,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
     [datePreset]
   );
 
-  const includeVtt = overview && !excludedSources.includes('DESKTOP');
-  const sync = useMeasurementFeed(timezone, includeVtt && currentView === 'dashboard');
-  // Until the ledger is available we cannot know which measurements were booked.
-  const unbooked = useMemo(() => unbookedMeasurements(ledgerState === 'ready' ? sync.feed?.rows ?? [] : [], entries),
-    [sync.feed?.rows, entries, ledgerState]);
-
   // --- SINGLE-PASS OPTIMIZED DASHBOARD METRICS ---
   const {
     filteredEntries,
@@ -470,32 +464,16 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
     aggregatedData,
     chartData,
     averageWindow,
-    hoursToday: bookedToday,
-    hoursThisWeek: bookedWeek,
-    measured,
+    hoursToday,
+    hoursThisWeek,
     dailyComparisonData,
     weeklyComparisonData,
   } = useMemo(
-    () =>
-      buildDashboardMetrics(
-        entries,
-        dateRange,
-        datePreset,
-        excludedSources,
-        catalogFilter,
-        timezone,
-        new Date(),
-        unbooked.rows
-      ),
-    [entries, dateRange, datePreset, excludedSources, catalogFilter, timezone, unbooked.rows]
+    () => buildDashboardMetrics(entries, dateRange, datePreset, excludedSources, catalogFilter, timezone),
+    [entries, dateRange, datePreset, excludedSources, catalogFilter, timezone]
   );
 
-  const hoursToday = bookedToday + measured.today;
-  const hoursThisWeek = bookedWeek + measured.week;
-  const breakdown = (booked: number, extra: number) => includeVtt && extra > 0
-    ? `${booked.toFixed(2)} h gebucht · ${extra.toFixed(2)} h gemessen` : undefined;
-  const options = useMemo(() => catalogOptions([...entries, ...unbooked.rows], catalogFilter.client),
-    [entries, unbooked.rows, catalogFilter.client]);
+  const options = useMemo(() => catalogOptions(entries, catalogFilter.client), [entries, catalogFilter.client]);
   const showChartValues = chartValuesVisibility ?? chartData.length <= 31;
 
   const uniqueProjects = useMemo(
@@ -504,8 +482,8 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
   );
 
   const sourcePercentages = useMemo(
-    () => calculateSourcePercentages([...filteredEntries, { source: 'DESKTOP', duration: measured.total }]),
-    [filteredEntries, measured.total]
+    () => calculateSourcePercentages(filteredEntries),
+    [filteredEntries]
   );
 
   const handleSelectDay = useCallback((dateStr: string) => {
@@ -860,7 +838,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                   {/* THEME TOGGLE */}
                   <ThemeToggle />
 
-                  {!measurements && <>
                   <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 mx-1 hidden md:block"></div>
 
                   {/* UNIFIED SYNC BUTTON */}
@@ -1082,7 +1059,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                       CSV Import
                     </button>
                   </div>
-                  </>}
                 </div>
               </header>
 
@@ -1090,15 +1066,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
               <div className="dashboard-controls rounded-xl border border-gray-100 bg-white p-3 shadow-sm sm:p-4 dark:border-gray-700 dark:bg-gray-800">
                 <div className="dashboard-toolbar">
                   <div className="dashboard-navigation">
-                    <div role="group" aria-label="Datenansicht" className="inline-flex max-w-full rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 p-1">
-                      {(['Übersicht', 'Buchungen', 'VTT-Messungen'] as const).map(label => (
-                        <button type="button" key={label} aria-pressed={view === label}
-                          className="flex-1 whitespace-nowrap rounded-md px-1.5 py-2 text-xs sm:px-3 sm:text-sm font-medium text-gray-600 dark:text-gray-300 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-800 dark:aria-pressed:bg-indigo-500/30 dark:aria-pressed:text-indigo-100"
-                          onClick={() => { if (view !== label) { setView(label); setSelectedDay(null); } }}>
-                          {label}
-                        </button>
-                      ))}
-                    </div>
                     <TogglDateRangePicker
                       preset={datePreset}
                       range={dateRange}
@@ -1114,7 +1081,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                       onNext={() => navigateDateRange('next')}
                     />
                   </div>
-                  {!measurements && <div className="dashboard-filters">
+                  <div className="dashboard-filters">
                     <ProjectFilter kind="Kunde" value={catalogFilter.client} options={options.clients}
                       onChange={client => { setCatalogFilter({ client, project: null }); setSelectedDay(null); }} />
                     <ProjectFilter kind="Projekt" value={catalogFilter.project} options={options.projects}
@@ -1134,30 +1101,21 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                     >
                       <XCircle size={16} /> Reset
                     </button>
-                  </div>}
+                  </div>
                 </div>
-                {includeVtt && (
+                {showDesktop && (
                   <div className="mt-3 w-full border-t border-gray-100 pt-2 dark:border-gray-700">
                     <MeasurementStatus sync={sync} timezone={timezone} />
-                    {unbooked.ambiguous.size > 0 && <p role="alert" className="mt-2 text-sm text-amber-800 dark:text-amber-300">
-                      Teilbuchung nicht eindeutig zuzuordnen. Die betroffenen Messungen sind nur unter „VTT-Messungen“ sichtbar.
-                    </p>}
                   </div>
                 )}
               </div>
 
-              {!measurements && ledgerState === 'failed' && (
+              {ledgerState === 'failed' && (
                 <div role="alert" className="rounded-lg bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
-                  Buchungen konnten nicht aktualisiert werden. Die angezeigten Werte sind unvollständig.
+                  Einträge konnten nicht aktualisiert werden. Die angezeigten Werte sind unvollständig.
                   <button className="ml-2 underline" onClick={fetchData}>Erneut laden</button>
                 </div>
               )}
-              {measurements ? (
-                <Suspense fallback={<PageLoader />}>
-                  <VttMeasurements key={[timezone, dateRange.start.getTime(), dateRange.end.getTime()].join(':')} range={dateRange} preset={datePreset} timezone={timezone}
-                    isDarkMode={isDarkMode} showAverage={showAverage} showValues={showChartValues} />
-                </Suspense>
-              ) : <>
               {/* KPIs */}
               <div
                 className={`grid grid-cols-1 ${hourLimits.weeklyLimit ? 'sm:grid-cols-2 lg:grid-cols-4' : 'md:grid-cols-3'} gap-6`}
@@ -1165,7 +1123,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                 <Card
                   title="Stunden Heute"
                   value={hoursToday.toFixed(2)}
-                  detail={breakdown(bookedToday, measured.today)}
                   unit="h"
                   color="text-indigo-600 dark:text-indigo-300"
                   target={hourLimits.dailyLimit ? hourLimits.dailyLimit.toFixed(2) : undefined}
@@ -1193,15 +1150,13 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                 />
                 <Card
                   title="Summe im Zeitraum"
-                  value={(totalHoursFiltered + measured.total).toFixed(2)}
-                  detail={breakdown(totalHoursFiltered, measured.total)}
+                  value={totalHoursFiltered.toFixed(2)}
                   unit="h"
                   color="text-gray-900 dark:text-gray-100"
                 />
                 <Card
                   title="Einträge"
-                  value={String(filteredEntries.length + measured.rows.length)}
-                  detail={measured.rows.length ? `${filteredEntries.length} gebucht · ${measured.rows.length} gemessen` : undefined}
+                  value={String(filteredEntries.length)}
                   unit="#"
                   color="text-gray-600 dark:text-gray-100"
                 />
@@ -1209,7 +1164,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                   <Card
                     title="Stunden Woche"
                     value={hoursThisWeek.toFixed(2)}
-                    detail={breakdown(bookedWeek, measured.week)}
                     unit="h"
                     color="text-indigo-600 dark:text-indigo-300"
                     target={hourLimits.weeklyLimit.toFixed(2)}
@@ -1247,7 +1201,6 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
                       {showAverage
                         ? `Gleitender Durchschnitt über ${averageWindow} Tage`
                         : 'Tägliche Summen nach Quelle'}
-                      {measured.rows.length > 0 && ' · Buchungen und ungebuchte VTT-Messungen'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-4">
@@ -1327,12 +1280,11 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
               </div>
 
               <DashboardTable
-                key={JSON.stringify([view, catalogFilter, excludedSources, selectedDay, timezone, dateRange])}
+                key={JSON.stringify([catalogFilter, excludedSources, selectedDay, timezone, dateRange])}
                 entries={filteredEntries} day={selectedDay}
                 timezone={timezone} jiraBaseUrl={jiraBaseUrl} onClearDay={() => setSelectedDay(null)}
                 onEdit={setEditingEntry} onDelete={deleteEntry} onDeleteSelected={deleteSelectedEntries}
               />
-              </>}
             </div>
           </div>
         )}
@@ -1888,7 +1840,6 @@ const Card = memo(function Card({
   color,
   target,
   targetColor,
-  detail,
   badge,
 }: {
   title: string;
@@ -1897,7 +1848,6 @@ const Card = memo(function Card({
   color: string;
   target?: string;
   targetColor?: string;
-  detail?: string;
   badge?: { text: string; color: string; tooltip?: string } | null;
 }) {
   return (
@@ -1924,7 +1874,6 @@ const Card = memo(function Card({
           </span>
         )}
       </div>
-      {detail && <p className="mt-2 text-xs tabular-nums text-cyan-800 dark:text-cyan-200">{detail}</p>}
     </div>
   );
 });
