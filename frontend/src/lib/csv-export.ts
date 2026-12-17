@@ -1,5 +1,6 @@
 import { mkConfig, generateCsv, download } from 'export-to-csv';
 import { format, parseISO } from 'date-fns';
+import { exportSource } from './sources';
 
 interface TimeEntry {
   id: string;
@@ -8,6 +9,7 @@ interface TimeEntry {
   project: string;
   description: string;
   source: string;
+  desktopActor?: 'human' | 'agent';
 }
 
 /**
@@ -43,7 +45,7 @@ export function exportToCSV(
   const sanitizedData = entries.map(entry => ({
     Datum: sanitizeCsvField(format(parseISO(entry.date), 'yyyy-MM-dd HH:mm')),
     Stunden: sanitizeCsvField(entry.duration.toFixed(2)),
-    Quelle: sanitizeCsvField(entry.source),
+    Quelle: sanitizeCsvField(exportSource(entry)),
     Beschreibung: sanitizeCsvField(entry.description),
     Projekt: sanitizeCsvField(entry.project),
   }));

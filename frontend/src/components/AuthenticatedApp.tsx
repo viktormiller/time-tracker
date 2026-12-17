@@ -58,6 +58,7 @@ import { allCatalog, catalogOptions } from '../lib/catalog-filter';
 import { ClientSyncHint } from './ClientSyncHint';
 import { useMeasurementFeed } from '../hooks/useMeasurementFeed';
 import { combineEntries } from '../lib/desktop-entries';
+import { exportSource } from '../lib/sources';
 import { getTimezone, setTimezone } from '../lib/timezone';
 import { getExcludedSources, setExcludedSources } from '../lib/source-filter';
 import { SourceFilterToggle } from './SourceFilterToggle';
@@ -520,7 +521,7 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
             duration: e.duration,
             project: e.project,
             description: e.description,
-            source: e.source,
+            source: exportSource(e),
           })),
           dateRange: {
             from: format(dateRange.start, 'yyyy-MM-dd'),
