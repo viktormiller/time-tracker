@@ -58,6 +58,18 @@ test('combineEntries drops DESKTOP ledger rows and keeps everything else', () =>
   expect(ids).toEqual(['t1', 'desktop:s1:2026-12-16']);
 });
 
+test('the merged list is newest first, whatever order the two sources arrive in', () => {
+  const at = (hours: number) => new Date(start + hours * 3_600_000).toISOString();
+  const ledger = [
+    { ...toggl, id: 'late', date: at(30), createdAt: at(30) },
+    { ...toggl, id: 'early', date: at(-5), createdAt: at(-5) },
+  ];
+  const next = { ...row, id: 's2', day: '2026-12-17', intervals: [{ start: start + 86_400_000, end: start + 87_000_000 }] };
+  expect(combineEntries(ledger, [row, next], 'Asia/Seoul').map(e => e.id)).toEqual([
+    'late', 'desktop:s2:2026-12-17', 'desktop:s1:2026-12-16', 'early',
+  ]);
+});
+
 test('client entries survive an empty ledger and the ledger survives an empty feed', () => {
   expect(combineEntries([], [row], 'Asia/Seoul')).toHaveLength(1);
   expect(combineEntries([toggl], [], 'Asia/Seoul').map(e => e.id)).toEqual(['t1']);

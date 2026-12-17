@@ -32,5 +32,6 @@ export function combineEntries(
   timezone: string
 ): ParsedTimeEntry[] {
   const entries = parseTimeEntries(ledger.filter(entry => entry.source !== 'DESKTOP'), timezone);
-  return entries.concat(measurementEntries(rows, timezone));
+  // Newest first, like /api/stats. CSV and PDF export the list in this order.
+  return entries.concat(measurementEntries(rows, timezone)).sort((a, b) => b.dateMs - a.dateMs);
 }
