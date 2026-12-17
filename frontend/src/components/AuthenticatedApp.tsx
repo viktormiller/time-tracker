@@ -55,7 +55,7 @@ import type { DateRange } from './DateRangeCalendar';
 import { TimezoneSelector } from './TimezoneSelector';
 import { DashboardTable } from './DashboardTable';
 import { allCatalog, catalogOptions } from '../lib/catalog-filter';
-import { MeasurementStatus } from './MeasurementDetails';
+import { ClientSyncHint } from './ClientSyncHint';
 import { useMeasurementFeed } from '../hooks/useMeasurementFeed';
 import { combineEntries } from '../lib/desktop-entries';
 import { getTimezone, setTimezone } from '../lib/timezone';
@@ -1063,49 +1063,45 @@ export function AuthenticatedApp({ logout }: { logout: () => void }) {
               </header>
 
               {/* CONTROLS */}
-              <div className="dashboard-controls rounded-xl border border-gray-100 bg-white p-3 shadow-sm sm:p-4 dark:border-gray-700 dark:bg-gray-800">
-                <div className="dashboard-toolbar">
-                  <div className="dashboard-navigation">
-                    <TogglDateRangePicker
-                      preset={datePreset}
-                      range={dateRange}
-                      onPresetChange={handlePresetChange}
-                      onRangeChange={(r) => {
-                        if (r?.from && r?.to) {
-                          setDateRange({ start: r.from, end: endOfDay(r.to) });
-                          setDatePreset('CUSTOM');
-                          setSelectedDay(null);
-                        }
-                      }}
-                      onPrev={() => navigateDateRange('prev')}
-                      onNext={() => navigateDateRange('next')}
-                    />
-                  </div>
-                  <div className="dashboard-filters">
-                    <ProjectFilter kind="Kunde" value={catalogFilter.client} options={options.clients}
-                      onChange={client => { setCatalogFilter({ client, project: null }); setSelectedDay(null); }} />
-                    <ProjectFilter kind="Projekt" value={catalogFilter.project} options={options.projects}
-                      onChange={project => { setCatalogFilter({ ...catalogFilter, project }); setSelectedDay(null); }} />
-                    <SourceFilterToggle value={excludedSources} onChange={handleExcludedSourcesChange} />
-                    <button
-                      type="button"
-                      disabled={!excludedSources.length && catalogFilter.client === null && catalogFilter.project === null &&
-                        datePreset === 'MONTH' && dateRange.start.getTime() === getPresetRange('MONTH')!.start.getTime() && !selectedDay}
-                      onClick={() => {
-                        setExcludedSourcesState([]);
-                        setExcludedSources([]);
-                        setCatalogFilter(allCatalog);
-                        handlePresetChange('MONTH');
-                      }}
-                      className="flex h-10 items-center justify-center gap-1 text-sm text-red-500 hover:text-red-700 disabled:text-gray-400 disabled:opacity-60 dark:text-red-400 dark:hover:text-red-300"
-                    >
-                      <XCircle size={16} /> Reset
-                    </button>
-                  </div>
+              <div className="dashboard-controls flex flex-wrap items-center gap-3 rounded-xl border border-gray-100 bg-white p-3 shadow-sm sm:p-4 dark:border-gray-700 dark:bg-gray-800">
+                <TogglDateRangePicker
+                  preset={datePreset}
+                  range={dateRange}
+                  onPresetChange={handlePresetChange}
+                  onRangeChange={(r) => {
+                    if (r?.from && r?.to) {
+                      setDateRange({ start: r.from, end: endOfDay(r.to) });
+                      setDatePreset('CUSTOM');
+                      setSelectedDay(null);
+                    }
+                  }}
+                  onPrev={() => navigateDateRange('prev')}
+                  onNext={() => navigateDateRange('next')}
+                />
+                <SourceFilterToggle value={excludedSources} onChange={handleExcludedSourcesChange} />
+                <div className="dashboard-filters grid grid-cols-2 gap-2">
+                  <ProjectFilter kind="Kunde" value={catalogFilter.client} options={options.clients}
+                    onChange={client => { setCatalogFilter({ client, project: null }); setSelectedDay(null); }} />
+                  <ProjectFilter kind="Projekt" value={catalogFilter.project} options={options.projects}
+                    onChange={project => { setCatalogFilter({ ...catalogFilter, project }); setSelectedDay(null); }} />
                 </div>
+                <button
+                  type="button"
+                  disabled={!excludedSources.length && catalogFilter.client === null && catalogFilter.project === null &&
+                    datePreset === 'MONTH' && dateRange.start.getTime() === getPresetRange('MONTH')!.start.getTime() && !selectedDay}
+                  onClick={() => {
+                    setExcludedSourcesState([]);
+                    setExcludedSources([]);
+                    setCatalogFilter(allCatalog);
+                    handlePresetChange('MONTH');
+                  }}
+                  className="flex h-10 items-center justify-center gap-1 text-sm text-red-500 hover:text-red-700 disabled:text-gray-400 disabled:opacity-60 dark:text-red-400 dark:hover:text-red-300"
+                >
+                  <XCircle size={16} /> Reset
+                </button>
                 {showDesktop && (
-                  <div className="mt-3 w-full border-t border-gray-100 pt-2 dark:border-gray-700">
-                    <MeasurementStatus sync={sync} timezone={timezone} />
+                  <div className="ml-auto">
+                    <ClientSyncHint sync={sync} timezone={timezone} />
                   </div>
                 )}
               </div>

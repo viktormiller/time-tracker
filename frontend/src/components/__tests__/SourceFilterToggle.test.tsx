@@ -2,22 +2,22 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SourceFilterToggle } from '../SourceFilterToggle';
 
-test('VTT Desktop chip hides and shows DESKTOP', async () => {
+test('five pills toggle their source without a menu', async () => {
   const onChange = vi.fn();
   const { rerender } = render(<SourceFilterToggle value={[]} onChange={onChange} />);
 
-  await userEvent.click(screen.getByRole('button', { name: 'Quellen 5/5' }));
-  const chip = screen.getByRole('button', { name: 'VTT Desktop' });
-  expect(chip).toHaveAttribute('aria-pressed', 'true');
+  for (const name of ['Toggl', 'Tempo', 'Clockify', 'Manual', 'VTT Desktop']) {
+    const pill = screen.getByRole('button', { name });
+    expect(pill).toBeVisible();
+    expect(pill).toHaveAttribute('aria-pressed', 'true');
+  }
+  expect(screen.queryByRole('button', { name: /Quellen/ })).toBeNull();
 
-  await userEvent.click(chip);
+  await userEvent.click(screen.getByRole('button', { name: 'VTT Desktop' }));
   expect(onChange).toHaveBeenCalledWith(['DESKTOP']);
 
   rerender(<SourceFilterToggle value={['DESKTOP']} onChange={onChange} />);
   expect(screen.getByRole('button', { name: 'VTT Desktop' })).toHaveAttribute('aria-pressed', 'false');
   await userEvent.click(screen.getByRole('button', { name: 'VTT Desktop' }));
   expect(onChange).toHaveBeenLastCalledWith([]);
-  await userEvent.keyboard('{Escape}');
-  expect(screen.getByRole('button', { name: 'Quellen 4/5' })).toHaveFocus();
-  expect(screen.queryByRole('button', { name: 'VTT Desktop' })).toBeNull();
 });
